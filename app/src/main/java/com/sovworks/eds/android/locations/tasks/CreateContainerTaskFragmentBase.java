@@ -47,6 +47,7 @@ public abstract class CreateContainerTaskFragmentBase extends CreateEDSLocationT
         cf.setContainerFormat(getContainerFormatByName(args.getString(ARG_CONTAINER_FORMAT)));
         cf.setContainerSize(args.getInt(ARG_SIZE) * 1024L * 1024L);
         cf.setNumKDFIterations(args.getInt(Openable.PARAM_KDF_ITERATIONS, 0));
+        cf.setKeyfiles(args.getStringArray(Openable.PARAM_KEYFILES));
         FileSystemInfo fst = args.getParcelable(ARG_FILE_SYSTEM_TYPE);
         if(fst!=null)
             cf.setFileSystemType(fst);

@@ -50,6 +50,11 @@ public class LocationOpenerFragmentCommon extends LocationOpenerBaseFragment imp
             if(location instanceof ContainerLocation && param.containsKey(Openable.PARAM_PROTECTION_PASSWORD))
                 ((ContainerLocation) location).setHiddenVolumeProtectionPassword(
                         param.getParcelable(Openable.PARAM_PROTECTION_PASSWORD));
+            // Containers only, same reason as the protection passphrase above: nothing else
+            // has a KDF to fold a keyfile pool into.
+            if(location instanceof ContainerLocation && param.containsKey(Openable.PARAM_KEYFILES))
+                ((ContainerLocation) location).setKeyfiles(
+                        param.getStringArray(Openable.PARAM_KEYFILES));
             if(param.containsKey(Openable.PARAM_KDF_ITERATIONS))
                 location.setNumKDFIterations(param.getInt(Openable.PARAM_KDF_ITERATIONS));
 
@@ -159,6 +164,15 @@ public class LocationOpenerFragmentCommon extends LocationOpenerBaseFragment imp
             if(sb != null)
                 args.putParcelable(Openable.PARAM_PROTECTION_PASSWORD, sb);
         }
+        if(passwordDialogResultBundle.containsKey(Openable.PARAM_KEYFILES))
+        {
+            // Copied even when empty, like the protection passphrase and unlike the
+            // passphrase itself. An empty array is the user clearing a selection, and
+            // dropping it would keep folding the old keyfiles into the next attempt.
+            String[] kf = passwordDialogResultBundle.getStringArray(Openable.PARAM_KEYFILES);
+            if(kf != null)
+                args.putStringArray(Openable.PARAM_KEYFILES, kf);
+        }
         if(passwordDialogResultBundle.containsKey(Openable.PARAM_KDF_ITERATIONS))
             args.putInt(Openable.PARAM_KDF_ITERATIONS, passwordDialogResultBundle.getInt(Openable.PARAM_KDF_ITERATIONS));
     }
@@ -186,6 +200,9 @@ public class LocationOpenerFragmentCommon extends LocationOpenerBaseFragment imp
         char[] prot = pd.getProtectionPassword();
         if(prot != null)
             res.putParcelable(Openable.PARAM_PROTECTION_PASSWORD, new SecureBuffer(prot));
+        String[] kf = pd.getKeyfiles();
+        if(kf != null)
+            res.putStringArray(Openable.PARAM_KEYFILES, kf);
         return res;
     }
 }

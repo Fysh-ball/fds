@@ -141,6 +141,11 @@
 	<string name="repeat_password">Repeat password</string>
 	<!-- Shown only when opening an existing container. Blank means no protection. -->
 	<string name="hidden_volume_protection_password">Hidden volume passphrase (optional)</string>
+	<string name="keyfiles_none">Keyfiles: none</string>
+	<string name="keyfiles_selected">Keyfiles: %1$d selected</string>
+	<string name="keyfiles">Keyfiles</string>
+	<string name="keyfiles_descr">Files mixed into the passphrase before key derivation. A container created with keyfiles cannot be opened without them, and they cannot be recovered.</string>
+	<string name="keyfiles_bad_path">%1$d file(s) skipped: a keyfile path cannot contain a line break.</string>
 	<string name="hidden_volume_protection_failed">The hidden volume passphrase did not open a hidden volume, so this container was not opened. Leave the field blank to open without protection.</string>
 	<string name="password_does_not_match">Password does not match</string>
 	<string name="save_password">Remember password</string>

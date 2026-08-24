@@ -47,8 +47,8 @@ resolve_adb() {
 ADB="$(resolve_adb)" || { echo "FAIL: no usable adb found (tried \$ADB, local.properties sdk.dir, \$ANDROID_HOME, \$ANDROID_SDK_ROOT, ~/Android/Sdk, PATH)" >&2; exit 1; }
 echo "adb: $ADB"
 [ -d "$FIX" ] || { echo "FAIL: fixture dir $FIX does not exist. Run tools/mkfixtures.sh." >&2; exit 1; }
-for m in manifest.tsv payload-manifest.tsv hidden-manifest.tsv; do
-    [ -f "$FIX/$m" ] || { echo "FAIL: $FIX/$m missing. Run tools/mkfixtures.sh and tools/mkhiddenfixture.sh." >&2; exit 1; }
+for m in manifest.tsv payload-manifest.tsv hidden-manifest.tsv hidden-keyfile-manifest.tsv; do
+    [ -f "$FIX/$m" ] || { echo "FAIL: $FIX/$m missing. Run tools/mkfixtures.sh, tools/mkhiddenfixture.sh and tools/mkhiddenfixture.sh <dir> kf1.bin." >&2; exit 1; }
 done
 
 devices=$("$ADB" devices | awk 'NR>1 && $2=="device" {print $1}')
@@ -91,8 +91,14 @@ for k in "$FIX"/kf*.bin; do
     [ -e "$k" ] || { echo "FAIL: no kf*.bin keyfiles in $FIX. Run tools/mkkeyfilefixture.sh." >&2; exit 1; }
     "$ADB" push -q "$k" "$DEST/" >/dev/null
 done
-for m in manifest.tsv payload-manifest.tsv hidden-manifest.tsv keyfile-manifest.tsv; do
-    [ -f "$FIX/$m" ] || { echo "FAIL: $FIX/$m missing. Run tools/mkfixtures.sh, tools/mkhiddenfixture.sh and tools/mkkeyfilefixture.sh." >&2; exit 1; }
+# The TrueCrypt fixtures, which are .tc rather than .hc because tcplay wrote them and they
+# are a different format. The .hc glob above misses them entirely.
+for t in "$FIX"/*.tc; do
+    [ -e "$t" ] || { echo "FAIL: no .tc containers in $FIX. Run tools/mktcfixture.sh." >&2; exit 1; }
+    "$ADB" push -q "$t" "$DEST/" >/dev/null
+done
+for m in manifest.tsv payload-manifest.tsv hidden-manifest.tsv hidden-keyfile-manifest.tsv keyfile-manifest.tsv tc-manifest.tsv; do
+    [ -f "$FIX/$m" ] || { echo "FAIL: $FIX/$m missing. Run tools/mkfixtures.sh, tools/mkhiddenfixture.sh (twice: once bare, once with kf1.bin), tools/mkkeyfilefixture.sh and tools/mktcfixture.sh." >&2; exit 1; }
     "$ADB" push -q "$FIX/$m" "$DEST/" >/dev/null
 done
 
@@ -109,9 +115,18 @@ got=$("$ADB" shell "ls -1 $DEST/*.hc 2>/dev/null | wc -l" | tr -d '\r')
 echo "containers: host=$want device=$got"
 [ "$want" -eq "$got" ] || { echo "FAIL: push incomplete ($want != $got)" >&2; exit 1; }
 
+# Counted separately rather than folded into the .hc total. A combined number can be right
+# while one of the two sets is empty, and "51 files arrived" would then read as coverage of
+# a format that has none.
+wanttc=$(find "$FIX" -maxdepth 1 -name '*.tc' | wc -l)
+gottc=$("$ADB" shell "ls -1 $DEST/*.tc 2>/dev/null | wc -l" | tr -d '\r')
+echo "truecrypt containers: host=$wanttc device=$gottc"
+[ "$wanttc" -gt 0 ] || { echo "FAIL: no .tc containers on the host. Run tools/mktcfixture.sh." >&2; exit 1; }
+[ "$wanttc" -eq "$gottc" ] || { echo "FAIL: .tc push incomplete ($wanttc != $gottc)" >&2; exit 1; }
+
 # The manifests are what the tests read first, so verify them by name rather than trusting
 # the container count to stand in for them.
-for m in manifest.tsv payload-manifest.tsv hidden-manifest.tsv keyfile-manifest.tsv; do
+for m in manifest.tsv payload-manifest.tsv hidden-manifest.tsv hidden-keyfile-manifest.tsv keyfile-manifest.tsv tc-manifest.tsv; do
     "$ADB" shell "test -r $DEST/$m" \
         || { echo "FAIL: $m is missing or unreadable at $DEST" >&2; exit 1; }
 done
@@ -123,18 +138,27 @@ if [ -n "$FILTER" ]; then
     ARGS+=("-Pandroid.testInstrumentationRunnerArguments.class=$FILTER")
     echo "filter: $FILTER"
 else
-    # Two things are @LargeTest, and both are negative sweeps with no early exit, so they
-    # always pay the whole hash matrix:
+    # Four things are @LargeTest, and every one of them is a negative sweep with no early
+    # exit, so each container tried pays the whole layout and hash matrix including
+    # VeraCrypt at 500,000 iterations against both headers:
     #   UnsupportedMatrixTest                              41 containers, hours
     #   KeyfileTest.aKeyfileContainerStaysShutWithoutIts.. 3 containers, 29 min measured
+    #   TrueCryptFixtureTest.theUnsupportedCascadesDoNot.. 2 containers, 1337 s measured
+    #   TrueCryptFixtureTest.aWrongPassphraseDoesNotOpen.. 9 containers, 6178 s measured
+    # The TrueCrypt pair is the counterintuitive one: TrueCrypt uses 1000 iterations where
+    # VeraCrypt uses 500,000, so its POSITIVE arms take about 3 seconds for all nine
+    # fixtures. It is the refusal that is expensive, not the format.
     # Excluded here rather than deleted, and the exclusion is announced by NAME so that a
     # green default run is never mistaken for a run of everything. Naming a class explicitly
     # drops the filter and runs its large arms too:
     #   tools/run-fixture-tests.sh com.sovworks.eds.fdstest.UnsupportedMatrixTest
     #   tools/run-fixture-tests.sh com.sovworks.eds.fdstest.KeyfileTest
+    #   tools/run-fixture-tests.sh com.sovworks.eds.fdstest.TrueCryptFixtureTest
     ARGS+=("-Pandroid.testInstrumentationRunnerArguments.notAnnotation=androidx.test.filters.LargeTest")
-    echo "excluded: @LargeTest, which is UnsupportedMatrixTest (all of it) and"
-    echo "          KeyfileTest.aKeyfileContainerStaysShutWithoutItsKeyfiles."
-    echo "          Run either class by name to include it."
+    echo "excluded: @LargeTest, which is UnsupportedMatrixTest (all of it),"
+    echo "          KeyfileTest.aKeyfileContainerStaysShutWithoutItsKeyfiles,"
+    echo "          TrueCryptFixtureTest.theUnsupportedCascadesDoNotOpen and"
+    echo "          TrueCryptFixtureTest.aWrongPassphraseDoesNotOpenATrueCryptFixture."
+    echo "          Run any of those classes by name to include it."
 fi
 (cd "$REPO" && ./gradlew --console=plain $LEAVE "${ARGS[@]+"${ARGS[@]}"}" :app:connectedDebugAndroidTest)

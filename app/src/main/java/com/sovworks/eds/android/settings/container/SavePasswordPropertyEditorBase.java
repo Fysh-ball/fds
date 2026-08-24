@@ -9,6 +9,7 @@ import com.sovworks.eds.android.locations.fragments.EDSLocationSettingsFragmentB
 import com.sovworks.eds.android.settings.PropertyEditor;
 import com.sovworks.eds.android.settings.SwitchPropertyEditor;
 import com.sovworks.eds.crypto.SecureBuffer;
+import com.sovworks.eds.locations.ContainerLocation;
 import com.sovworks.eds.locations.EDSLocation;
 import com.sovworks.eds.locations.Openable;
 
@@ -47,6 +48,13 @@ public class SavePasswordPropertyEditorBase extends SwitchPropertyEditor impleme
         settings.setPassword(data);
         SecureBuffer.eraseData(data);
         sb.close();
+        // A saved passphrase on its own cannot reopen a container that was made with
+        // keyfiles, and the failure looks exactly like a wrong saved passphrase. So the
+        // keyfile list from the current session is saved alongside it, through the same
+        // protected field, and dropped alongside it below. Never one without the other:
+        // a keyfile list left behind after the passphrase is cleared names the files an
+        // attacker needs and buys the user nothing.
+        saveKeyfilesWithPassword();
         getHost().saveExternalSettings();
     }
 
@@ -54,6 +62,22 @@ public class SavePasswordPropertyEditorBase extends SwitchPropertyEditor impleme
     public void onPasswordNotEntered(PasswordDialog dlg)
     {
         _switchButton.setChecked(false);
+    }
+
+    private void saveKeyfilesWithPassword()
+    {
+        EDSLocation loc = getHost().getLocation();
+        if(!(loc instanceof ContainerLocation))
+            return;
+        ContainerLocation cl = (ContainerLocation) loc;
+        cl.getExternalSettings().setKeyfiles(cl.getKeyfiles());
+    }
+
+    private void clearSavedKeyfiles()
+    {
+        EDSLocation loc = getHost().getLocation();
+        if(loc instanceof ContainerLocation)
+            ((ContainerLocation) loc).getExternalSettings().setKeyfiles(null);
     }
 
     @Override
@@ -74,6 +98,7 @@ public class SavePasswordPropertyEditorBase extends SwitchPropertyEditor impleme
         else
         {
             getHost().getLocation().getExternalSettings().setPassword(null);
+            clearSavedKeyfiles();
             getHost().saveExternalSettings();
 			return true;
         }

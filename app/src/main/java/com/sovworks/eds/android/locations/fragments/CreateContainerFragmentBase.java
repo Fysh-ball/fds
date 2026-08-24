@@ -21,6 +21,7 @@ import com.sovworks.eds.android.settings.container.EncryptionAlgorithmPropertyEd
 import com.sovworks.eds.android.settings.container.FileSystemTypePropertyEditor;
 import com.sovworks.eds.android.settings.container.FillFreeSpacePropertyEditor;
 import com.sovworks.eds.android.settings.container.HashingAlgorithmPropertyEditor;
+import com.sovworks.eds.android.settings.container.KeyfilesPropertyEditor;
 import com.sovworks.eds.android.settings.container.PIMPropertyEditor;
 import com.sovworks.eds.android.settings.container.PathToContainerPropertyEditor;
 import com.sovworks.eds.android.settings.encfs.BlockSizePropertyEditor;
@@ -148,6 +149,7 @@ public abstract class CreateContainerFragmentBase extends CreateEDSLocationFragm
     protected void createContainerProperties()
     {
         _propertiesView.addProperty(new PIMPropertyEditor(this));
+        _propertiesView.addProperty(new KeyfilesPropertyEditor(this));
         _propertiesView.addProperty(new ContainerSizePropertyEditor(this));
         _propertiesView.addProperty(new EncryptionAlgorithmPropertyEditor(this));
         _propertiesView.addProperty(new HashingAlgorithmPropertyEditor(this));

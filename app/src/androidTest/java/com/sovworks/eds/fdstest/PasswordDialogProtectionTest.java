@@ -154,6 +154,82 @@ public class PasswordDialogProtectionTest
         assertEquals(View.GONE, v.findViewById(R.id.protection_password_et).getVisibility());
     }
 
+    /**
+     * Same density-bucket hazard as the protection field above, and the same silent failure
+     * mode: PasswordDialogBase leaves _keyfilesButton null when the inflated layout has no
+     * such view and simply never offers keyfiles. No crash, no log line, no keyfiles.
+     */
+    @Test
+    public void theLayoutThisDeviceResolvesCarriesTheKeyfilesButton()
+    {
+        View v = inflate(sVeraCrypt, false);
+        View f = v.findViewById(R.id.keyfiles_btn);
+        assertNotNull("password_dialog.xml resolved for this density has no keyfiles_btn", f);
+        assertTrue("keyfiles_btn is not a Button", f instanceof android.widget.Button);
+    }
+
+    @Test
+    public void aVeraCryptContainerOffersKeyfiles()
+    {
+        View v = inflate(sVeraCrypt, false);
+        assertEquals(View.VISIBLE, v.findViewById(R.id.keyfiles_btn).getVisibility());
+    }
+
+    /**
+     * The control, and it is a real distinction rather than a copy of the protection one.
+     * LUKS DOES have a feature it calls a key file, but a LUKS key file is key material in
+     * its own right; it is not mixed into a passphrase. Running it through the TrueCrypt
+     * pool would derive something that unlocks nothing. FormatInfoBase.hasKeyfilesSupport
+     * returns false and this proves the dialog reads that answer.
+     */
+    @Test
+    public void aLuksContainerDoesNotOfferKeyfiles()
+    {
+        View v = inflate(sLuks, false);
+        assertEquals("LUKS key files are not TrueCrypt keyfiles, so the button must not show",
+                View.GONE, v.findViewById(R.id.keyfiles_btn).getVisibility());
+    }
+
+    /**
+     * The other control. Keyfiles are perfectly meaningful when creating a container, unlike
+     * hidden volume protection, and they are still not offered HERE: the create wizard
+     * collects them through KeyfilesPropertyEditor, and CreateContainerFragmentBase forwards
+     * only the passphrase out of this dialog. A button shown on this path would be read by
+     * nobody and the container would be created without the keyfiles the user picked.
+     */
+    @Test
+    public void creatingAContainerDoesNotOfferKeyfilesInThisDialog()
+    {
+        View v = inflate(sVeraCrypt, true);
+        assertEquals(View.GONE, v.findViewById(R.id.keyfiles_btn).getVisibility());
+    }
+
+    /**
+     * A dialog that never showed the button answers null, not an empty array. The opener
+     * relies on that distinction: null leaves PARAM_KEYFILES out of the bundle entirely,
+     * an empty array means "the user cleared the list" and overwrites a stale one.
+     */
+    @Test
+    public void aDialogWithoutTheButtonReportsNullKeyfiles()
+    {
+        inflate(sLuks, false);
+        assertNull("LUKS offered no keyfiles, so getKeyfiles must report absence not emptiness",
+                sDialog.getKeyfiles());
+    }
+
+    /**
+     * And the positive side of the same distinction: the button was offered, the user picked
+     * nothing, so the answer is an empty array rather than null.
+     */
+    @Test
+    public void anOfferedButUnusedKeyfileButtonReportsAnEmptyList()
+    {
+        inflate(sVeraCrypt, false);
+        String[] kf = sDialog.getKeyfiles();
+        assertNotNull("the button was offered, so absence is the wrong answer", kf);
+        assertEquals(0, kf.length);
+    }
+
     @Test
     public void whatIsTypedIntoTheFieldIsWhatComesBackOut()
     {

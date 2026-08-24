@@ -355,8 +355,66 @@ Creating hidden volumes is still not implemented: use desktop VeraCrypt for that
 
 ### Keyfiles
 
-Not implemented, and not merely switched off. The whole tree contains three
-references to the feature and none of them is an implementation. See NOTICE.
+Implemented. VeraCrypt and TrueCrypt fold a 64 byte pool derived from one or
+more files into the passphrase before the KDF runs, and FDS now does the same
+on both paths.
+
+Opening: the unlock dialog carries a Keyfiles button next to the passphrase
+field, gated on `ContainerFormatInfo.hasKeyfilesSupport()` exactly the way the
+hidden volume field is gated on `hasHiddenContainerSupport()`. It is offered for
+VeraCrypt and TrueCrypt and not for LUKS, whose "key file" is a different feature
+wearing the same word: LUKS key material is used directly, not mixed into a
+passphrase, and running it through this pool would derive something that unlocks
+nothing.
+
+Creating: the wizard has a Keyfiles property instead, shown by the same gate.
+The dialog deliberately does NOT offer keyfiles on the create path, because
+`CreateContainerFragmentBase` forwards only the passphrase out of it and a
+button there would be read by nobody.
+
+Saving: the keyfile list rides the save-password switch. It goes through
+`storeProtectedField`, the same settings-key encryption a saved passphrase gets,
+and it is cleared when the saved passphrase is cleared. Never one without the
+other, and never in the clear: a keyfile list names the files an attacker needs,
+which is most of the secret.
+
+Changing a passphrase keeps the keyfile requirement. It has to be said out loud
+because the obvious implementation does not: the header is rewritten from the new
+passphrase, and folding the keyfiles back in is a separate step. Skip it and a
+keyfile-protected container silently becomes openable with the passphrase alone,
+while the user goes on believing the opposite. Changing the keyfile SET is not
+supported; the passphrase change reuses whatever the container is open with, so
+it cannot alter the set by accident.
+
+Hidden volume protection gets the fold too. The protection passphrase is a
+second passphrase for a second header, so it needs the same key material the
+mount passphrase does; without it, protecting a hidden volume made with keyfiles
+is simply impossible. That one was a correctness gap and not a second silent
+downgrade, because `initHiddenVolumeProtection` throws when no hidden volume
+opens rather than mounting the outer volume read-write with protection quietly
+off. One list is used for both volumes: TrueCrypt and VeraCrypt allow the outer
+and the hidden volume to carry different keyfiles, this app has one list per
+location and no UI for a second, so a hidden volume made with a different set
+still cannot be protected here.
+
+All four paths (open, create, change passphrase, hidden volume protection) go
+through one function, `Keyfiles.applyPaths`. Four copies of a rule this exacting
+is four chances for one to drift, and the drift would not surface as a crash. It
+would surface as a container that stops opening.
+
+An unreadable keyfile is a hard error that names the path, never a silent
+fall-through to the bare passphrase. The fall-through is the tempting
+implementation and it is the wrong one, because a missing keyfile and a wrong
+keyfile are the same thing to the KDF: falling through would turn "your SD card
+is not mounted" into "wrong password" and the user would retype a correct
+passphrase forever.
+
+Two limitations, both deliberate. Keyfiles are picked from device storage only,
+not from inside another container, because a path inside a container is only
+resolvable together with that container's own location and passphrase. And a
+keyfile path cannot contain a line break, because the list is stored joined with
+newlines; such a path is refused out loud at pick time rather than silently
+mangled.
 
 ### Branding and the About dialog
 
@@ -471,18 +529,41 @@ wipe instead of unlinking.
   never checked against its own writer.
 - **M2 scoped storage** - SAF, DocumentsProvider, targetSdk 35. Raising
   `targetSdk` past 33 also makes the `RECEIVER_EXPORTED` / `RECEIVER_NOT_EXPORTED`
-  flag mandatory on every runtime `registerReceiver`: there are eighteen call
-  sites across `LocationsServiceBase`, `LocationsManagerBase`, `FileManagerActivityBase`
-  and `LocationListBaseFragment`, and an unflagged one throws on first start on
-  Android 14 rather than at build time
+  flag mandatory on every runtime `registerReceiver`, and an unflagged one throws
+  on first start on Android 14 rather than at build time. Counted: nineteen
+  `registerReceiver` calls across `LocationsServiceBase`, `LocationsManagerBase`,
+  `FileManagerActivityBase` and `LocationListBaseFragment`, of which one is
+  `LocalBroadcastManager` and takes no flag at all, leaving eighteen. Those
+  eighteen are NOT one job. Seven listen only to protected system broadcasts
+  (`ACTION_SHUTDOWN`, `ACTION_SCREEN_OFF`, the three `ACTION_MEDIA_*` and the two
+  `ACTION_USB_DEVICE_*`) and must stay reachable from outside the app; flagging
+  those `RECEIVER_NOT_EXPORTED` compiles, ships, and silently stops the app ever
+  being told the screen went off, which is one of the two automatic locks. The
+  other eleven carry the app's own actions plus `QUICKBOOT_POWEROFF`, which is an
+  OEM broadcast and not protected, and those are the ones that want
+  `RECEIVER_NOT_EXPORTED`
 - **M3 unlock the gated features** - hidden volumes done, VeraCrypt passphrase
   cap raised from TrueCrypt's 64 to VeraCrypt's 128, and the format/cipher/hash
   of a successful open are now remembered instead of being left buried in a
   long-press menu. Outer-volume protection is done, core and UI, verified at all
   four levels: the container, the location, the unlock dialog, and end to end
   with a destructive control test proving the unprotected write really does
-  destroy the hidden volume. Outstanding: hidden volume creation, keyfiles (has
-  to be written from scratch)
+  destroy the hidden volume. Keyfiles are done: the pool, all four passphrase
+  paths, the picker on both the open and the create side, and the saved-list
+  plumbing. Outstanding: hidden volume creation, which is a from-scratch feature
+  and not a flag: `grep -n hidden` across `ContainerFormatterBase`,
+  `CreateContainerTaskFragmentBase` and `CreateContainerFragmentBase` returns
+  nothing at all, so the create path has no notion of a second volume anywhere in
+  it. The write-side pieces do exist. `ContainerFormatInfo.getHiddenVolumeLayout()`
+  returns a `HiddenVolumeLayout` whose header sits at `HEADER_SIZE` with its backup
+  at `_inputSize - HEADER_SIZE`, and `truecrypt.FormatInfo.formatContainer` already
+  does the write-header-then-format-filesystem sequence for the normal volume. What
+  is missing is the wizard (a second passphrase, a size, and the outer volume's free
+  space as the ceiling) and the sizing arithmetic, plus the safety rule that makes
+  the feature worth anything: the outer volume has to be freshly formatted and
+  unwritten, because creating a hidden volume inside an outer one that already holds
+  files overwrites them with no warning. tools/mkhiddenfixture.sh is the reference
+  procedure, and it is a working oracle for whatever gets built
 - **M4 hardening** - `allowBackup=false`, `FLAG_SECURE` on by default, both
   automatic locks, the key-zeroing pass and the wipe fix are done. The zeroing
   pass covered the three paths that leaked key material on the failure branch:
@@ -519,10 +600,11 @@ the crypto can only be exercised on a real ABI.
 | `HiddenVolumeProtectionTest` | every write that touches the protected extent is refused and every write that misses it goes through, both write paths, the refusal latches, a truncation below the hidden volume is refused, an empty protected range is rejected, and reads are never refused | an in-memory IO the test reads back byte for byte |
 | `OuterVolumeProtectionTest` | a write aimed at the hidden volume is refused and the hidden volume still opens with its original contents; the SAME write with no protection destroys it; a wrong protection passphrase refuses the mount | desktop VeraCrypt 1.26, and the unprotected control |
 | `ContainerLocationProtectionTest` | the second passphrase survives the trip from the location to the container and switches protection on; an identical open without it has protection off; an empty field means no protection rather than a failed mount; a wrong one refuses the mount as the message the UI shows; close() drops the passphrase | the container's own protected-range state, and the unprotected control |
-| `PasswordDialogProtectionTest` | the unlock dialog offers the protection field for a VeraCrypt container and not for LUKS or while creating one; the layout this device resolves actually carries it; what is typed comes back out; a blank field reads as empty and a never-offered one as absent; the reveal button unmasks both passphrases and destroys neither | the LUKS location as the format control, and known-bad builds of both reveal arms |
-| `LocationOpenerBundleTest` | the two Bundle hops between the dialog and the location: what the dialog holds reaches the result bundle and is copied onto the open request, a dialog that never offered the field puts nothing there, and the deliberate asymmetry holds (an empty protection passphrase overwrites a stale one, an empty password does not overwrite a saved one) | the bundle contents themselves, and a known-bad that gives the protection branch the password branch's rule |
+| `PasswordDialogProtectionTest` | the unlock dialog offers the protection field for a VeraCrypt container and not for LUKS or while creating one; the layout this device resolves actually carries it; what is typed comes back out; a blank field reads as empty and a never-offered one as absent; the reveal button unmasks both passphrases and destroys neither; and the same gating for the keyfiles button, which LUKS must not get and the create path must not get either | the LUKS location as the format control, and known-bad builds of both reveal arms |
+| `LocationOpenerBundleTest` | the two Bundle hops between the dialog and the location, for the protection passphrase and for the keyfile list: what the dialog holds reaches the result bundle and is copied onto the open request, a dialog that never offered the field puts nothing there, and the deliberate asymmetry holds (an empty protection passphrase or keyfile list overwrites a stale one, an empty password does not overwrite a saved one) | the bundle contents themselves, and a known-bad that gives the protection branch the password branch's rule |
 | `SettingsKeyLockTest` | a protected setting round-trips; dropping the cached settings key costs nothing but a re-derivation and hands back a different buffer; a saved container password still opens after the lock; clearing the master password erases it rather than dropping the reference; and the WRONG lock, erasing the key buffer without dropping the cache, breaks every protected read AND throws out of the saved-password path | the protected preference itself, and the broken state as an executable known-bad |
 | `KeyfileTest` | the VeraCrypt keyfile pool, byte for byte against an independent implementation, for one keyfile and for two; keyfile order does not matter; bytes past 1 MiB are ignored and bytes inside the window are not; the pool mixes into an empty, a short and a long passphrase correctly; and three real keyfile containers open with their keyfiles, refuse the wrong keyfile, and refuse the passphrase alone | an independent Python implementation of `Common/Keyfile.c`, and three desktop VeraCrypt containers |
+| `KeyfileLocationTest` | keyfiles at the location rather than the container: the three real keyfile fixtures open through `Openable.setPassword` plus `ContainerLocation.setKeyfiles`, the same two setters the opener calls; the same containers stay shut with the keyfiles unset; an unreadable keyfile raises an error naming the path instead of falling through to the bare passphrase; the list round-trips through the setter, an empty list clears a previous one, and closing drops it; and changing the passphrase on a copy keeps the keyfile requirement rather than silently dropping it | desktop VeraCrypt 1.26, and the keyfiles-unset control |
 | `OpenHintTest` | a hash hint replaces the search with one derivation; a successful open reports the format, cipher and hash it used; those survive the settings round-trip; a hidden open is distinguishable from an outer one | desktop VeraCrypt 1.26, and the container's own progress reporter |
 
 Every arm of `HardeningTest` has been run against a build with that specific
@@ -639,26 +721,60 @@ matrix. `theWrongKeyfileDoesNotOpenIt` is one container at about seven minutes
 and stays in the default run, which is enough to catch a keyfile pool that is
 being ignored.
 
-`FormatInfo.hasKeyfilesSupport()` still returns false, deliberately. The
-algorithm is landed and tested; nothing in the UI reads a keyfile yet, and the
-comment there already says a format should not advertise a field nothing
-consumes. It flips when the picker exists.
+`FormatInfo.hasKeyfilesSupport()` now returns true, in `truecrypt.FormatInfo`,
+which `veracrypt.FormatInfo` inherits: both formats use the identical pool.
+`luks.FormatInfoBase` stays false. It flipped only once the picker existed on
+both paths, because a format that advertises a field nothing consumes is worse
+than one that admits it has no feature.
 
-`UnsupportedMatrixTest` is `@LargeTest` and the runner excludes it unless you
-name it, because every fixture in it pays the whole hash sweep twice. The
-default run says out loud that it skipped it, and the sampled arm inside
+Three layers are measured separately, because a green result at one of them
+proves nothing about the others:
+
+| Layer | Test | What a failure there would look like |
+|---|---|---|
+| the pool | `KeyfileTest` | golden vectors disagree |
+| the location | `KeyfileLocationTest` | a real container refuses a correct passphrase |
+| the dialog and the two Bundle hops | `PasswordDialogProtectionTest`, `LocationOpenerBundleTest` | the button is offered and the selection is dropped on the way |
+
+Four things are `@LargeTest` and the runner excludes them unless you name their
+class, because every one is a negative sweep and every container in it pays the
+whole layout and hash matrix twice, once against the normal header and once
+against the hidden one: `UnsupportedMatrixTest` entire, plus
+`KeyfileTest.aKeyfileContainerStaysShutWithoutItsKeyfiles`,
+`TrueCryptFixtureTest.theUnsupportedCascadesDoNotOpen` and
+`TrueCryptFixtureTest.aWrongPassphraseDoesNotOpenATrueCryptFixture`. The default
+run names all four out loud when it skips them, and the sampled arm inside
 `ContainerFixtureTest` prints the fixtures it did not test. A coverage cut that
 leaves no trace reads afterwards as coverage.
 
-The TrueCrypt format has no fixture at all, and the README should not imply
-otherwise: every container in the oracle is VeraCrypt. The reason is the tool,
-not the format. VeraCrypt 1.26's GUI has a TrueCrypt mode but its command line
-does not expose one, so `mkfixtures.sh` cannot produce a TrueCrypt volume.
-`tcplay` can, and is packaged, but is not installed on this build host. Until
-that is settled, TrueCrypt support here is inherited and unmeasured. It is also
-the cheap half of the matrix to test: TrueCrypt uses 1000 iterations (2000 for
-RIPEMD-160) against VeraCrypt's 500000, so a whole TrueCrypt matrix would cost
-less than one VeraCrypt fixture.
+TrueCrypt has fixtures now, and they come from a different implementation than
+this one. VeraCrypt 1.26's GUI has a TrueCrypt mode but its command line does
+not expose one, so `mkfixtures.sh` cannot write a TrueCrypt volume;
+`tools/mktcfixture.sh` drives `tcplay` instead, through a pty because tcplay
+reads its passphrase from the terminal and not from a pipe. It writes each
+header and then reads it back with `tcplay -i`, so a fixture whose PRF or cipher
+does not match what was asked for never reaches the manifest. Eleven volumes:
+AES, Serpent and Twofish against SHA-512, RIPEMD-160 and Whirlpool, plus two
+cascades that this app does not implement and must refuse.
+
+`TrueCryptFixtureTest` asserts the reported format name, not just that the
+container opened. VeraCrypt is a fork of TrueCrypt with the same header layout
+and a different magic, and the app tries formats in priority order, so "it
+opened" on its own is not evidence that the TrueCrypt path ran at all.
+
+The cost runs the opposite way to the iteration counts, which is worth knowing
+before you run it. TrueCrypt derives its header key in 1000 iterations (2000 for
+RIPEMD-160) against VeraCrypt's 500000, so a fixture that OPENS is nearly free:
+all nine supported ones open and report their cipher and hash in about 3 seconds
+on the emulator. A fixture that must be REFUSED pays the entire layout and hash
+sweep first, VeraCrypt's 500000 iterations against both the normal and the
+hidden header included, because nothing about a TrueCrypt container tells the
+search to stop early. Measured on the run that first turned this matrix green,
+7 of 7 passing: 1337 s for the two cascades and 6178 s for the nine
+wrong-passphrase refusals, 11 minutes 9 seconds and 11 minutes 26 seconds each.
+Those two arms are 99.9 percent of the class's 7527 seconds and the other five
+cost 8 seconds together, so both are `@LargeTest` and the runner names them when
+it skips them.
 
 Serpent and Twofish have no known-answer test here and that is a real gap, not
 an oversight: OpenSSL implements neither, so there is no second implementation

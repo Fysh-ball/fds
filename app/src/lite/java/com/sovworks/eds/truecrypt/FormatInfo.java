@@ -42,10 +42,15 @@ public class FormatInfo implements ContainerFormatInfo
 	@Override
 	public boolean hasKeyfilesSupport()
 	{
-		// Still false, and not because of the paywall: there is no keyfile implementation
-		// anywhere in this tree to switch on. See NOTICE. Returning true here would only make
-		// the app offer a keyfile field that nothing reads.
-		return false;
+		// Unpaywalled. truecrypt.Keyfiles now implements the format's own pool algorithm and
+		// ContainerBasedLocation folds it into the passphrase in getFinalPassword(), so this
+		// no longer advertises a field nothing reads. Inherited by veracrypt.FormatInfo,
+		// which is correct: both formats use the identical pool.
+		//
+		// LUKS stays false. Its FormatInfoBase answers the same question about a different
+		// feature: a LUKS key file IS key material, it is not mixed into a passphrase, and
+		// this code path would silently corrupt that meaning.
+		return true;
 	}
 
 	@Override

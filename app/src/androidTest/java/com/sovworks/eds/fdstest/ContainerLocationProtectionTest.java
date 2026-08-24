@@ -10,6 +10,7 @@ import static org.junit.Assert.fail;
 import android.content.Context;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.filters.LargeTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.sovworks.eds.android.errors.UserException;
@@ -48,6 +49,7 @@ public class ContainerLocationProtectionTest
 {
     private static Context sCtx;
     private static HiddenFixture sFixture;
+    private static HiddenFixture sKeyfileFixture;
     private static File sScratchDir;
 
     @BeforeClass
@@ -55,6 +57,7 @@ public class ContainerLocationProtectionTest
     {
         sCtx = InstrumentationRegistry.getInstrumentation().getTargetContext();
         sFixture = HiddenFixture.load(sCtx);
+        sKeyfileFixture = HiddenFixture.loadKeyfileVariant(sCtx);
         sScratchDir = new File(sCtx.getCacheDir(), "locprotection");
     }
 
@@ -198,6 +201,87 @@ public class ContainerLocationProtectionTest
             loc.open();
             assertFalse("protection is still on after close(), so the second passphrase "
                     + "outlived the mount", loc.getEdsContainer().isHiddenVolumeProtectionEnabled());
+        }
+        finally
+        {
+            closeQuietly(loc);
+        }
+    }
+
+    /**
+     * The same wiring with keyfiles in play, which is a different code path and not a variation
+     * on the one above.
+     *
+     * The protection passphrase is a second passphrase for a second header, so it needs the
+     * same keyfile fold the mount passphrase gets. Without the fold this open does not come
+     * back with protection off: it THROWS, because initHiddenVolumeProtection refuses to mount
+     * an outer volume read-write when the protection passphrase opened no hidden volume. That
+     * makes this a correctness gap rather than a silent downgrade, and it also makes this arm
+     * the only thing in the suite that would notice the fold going missing.
+     *
+     * Verified against the known-bad state: with the fold removed from
+     * ContainerBasedLocation.getProtectionPasswordBytes this arm fails with
+     * HiddenVolumeProtectionFailedException.
+     */
+    @Test
+    public void theProtectionPassphraseGetsTheKeyfileFoldToo() throws Exception
+    {
+        assertNull(sKeyfileFixture.whatIsMissing(), sKeyfileFixture.whatIsMissing());
+        ContainerBasedLocation loc = locationFor(sKeyfileFixture.copy(sScratchDir, "kfwired"));
+        try
+        {
+            loc.setKeyfiles(sKeyfileFixture.keyfiles);
+            loc.setPassword(pass(sKeyfileFixture.outerPassphrase));
+            loc.setHiddenVolumeProtectionPassword(pass(sKeyfileFixture.hiddenPassphrase));
+            loc.open();
+
+            EdsContainer cnt = loc.getEdsContainer();
+            assertNotNull("the location opened without producing a container", cnt);
+            assertTrue("the outer volume mounted, but with no protected range. The protection "
+                            + "passphrase reached the container without its keyfiles folded in, so it "
+                            + "opened no hidden volume and this outer volume would be writable "
+                            + "straight through the hidden one",
+                    cnt.isHiddenVolumeProtectionEnabled());
+        }
+        finally
+        {
+            closeQuietly(loc);
+        }
+    }
+
+    /**
+     * The control for the arm above, and the only thing that proves the keyfile fixture is
+     * really a keyfile fixture. If tools/mkhiddenfixture.sh had quietly ignored its keyfile
+     * argument the container would still open, protection would still switch on, and that arm
+     * would be green while measuring nothing about keyfiles at all.
+     *
+     * @LargeTest because it is a refusal: with no keyfiles nothing decrypts either header, so
+     * it pays the whole layout and hash sweep against the normal header and again against the
+     * hidden one before it can say no. The hash hint does not help, because a hint that fails
+     * falls back to the full search.
+     */
+    @Test
+    @LargeTest
+    public void theKeyfileFixtureDoesNotOpenAtAllWithoutItsKeyfiles() throws Exception
+    {
+        assertNull(sKeyfileFixture.whatIsMissing(), sKeyfileFixture.whatIsMissing());
+        ContainerBasedLocation loc = locationFor(sKeyfileFixture.copy(sScratchDir, "kfnone"));
+        try
+        {
+            loc.setPassword(pass(sKeyfileFixture.outerPassphrase));
+            loc.open();
+            fail("the keyfile fixture opened on its passphrase alone, so its keyfiles are not "
+                    + "actually part of its key material and every keyfile assertion made "
+                    + "against it means nothing");
+        }
+        catch (AssertionError ae)
+        {
+            throw ae;
+        }
+        catch (Throwable expected)
+        {
+            // The refusal is the pass. Which exception it is depends on which layout gave up
+            // last, and pinning that would make this arm fail on an unrelated change.
         }
         finally
         {

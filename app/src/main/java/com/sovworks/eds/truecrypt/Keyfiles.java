@@ -1,7 +1,11 @@
 package com.sovworks.eds.truecrypt;
 
+import com.sovworks.eds.android.Logger;
+import com.sovworks.eds.fs.std.StdFs;
+
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -85,6 +89,67 @@ public final class Keyfiles
             // The pool is key material in its own right: with it an attacker needs only the
             // passphrase, not the keyfile.
             Arrays.fill(pool, (byte) 0);
+        }
+    }
+
+    /**
+     * The same thing given PATHS rather than open streams, which is what every caller in the
+     * app actually holds.
+     *
+     * There are four of those callers: the open path (ContainerBasedLocation.getFinalPassword),
+     * the create path (ContainerFormatterBase.setVolumeLayoutPassword), the change-passphrase
+     * path (ChangeContainerPasswordTaskBase.setContainerPassword) and hidden-volume protection
+     * (ContainerBasedLocation.getProtectionPasswordBytes). Four copies of a rule this exacting
+     * is four chances for one of them to drift, and the drift would not show up as a crash.
+     * It would show up as a container that stops opening.
+     *
+     * An unreadable keyfile throws, naming the path, and never falls back to the bare
+     * passphrase. A missing keyfile and a wrong keyfile are indistinguishable to the KDF, so
+     * a fall-back turns "that file is not there" into "wrong password".
+     *
+     * @return a new array, or the password unchanged when the list is empty
+     */
+    public static byte[] applyPaths(byte[] password, String[] paths) throws IOException
+    {
+        if(paths == null || paths.length == 0)
+            return password;
+        List<InputStream> streams = new ArrayList<>(paths.length);
+        try
+        {
+            for(String path: paths)
+            {
+                if(path == null || path.isEmpty())
+                    continue;
+                try
+                {
+                    streams.add(StdFs.getStdFs().getPath(path).getFile().getInputStream());
+                }
+                catch (IOException e)
+                {
+                    throw new IOException("keyfile could not be read: " + path, e);
+                }
+            }
+            if(streams.isEmpty())
+                return password;
+            return apply(password, streams);
+        }
+        finally
+        {
+            for(InputStream is: streams)
+            {
+                try
+                {
+                    is.close();
+                }
+                catch (IOException e)
+                {
+                    // Logged, not thrown: throwing from here would replace the real outcome
+                    // of the open or the format with a teardown failure. Logged and not
+                    // swallowed, because a keyfile whose close fails is a sign the file went
+                    // away mid-read, which later reads as an inexplicable wrong passphrase.
+                    Logger.log(e);
+                }
+            }
         }
     }
 

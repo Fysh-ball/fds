@@ -124,6 +124,10 @@ public abstract class ContainerFormatPropertyEditorBase extends ChoiceDialogProp
         PropertiesView pm = getHost().getPropertiesView();
         pm.setPropertyState(R.string.container_size, enable);
         pm.setPropertyState(R.string.kdf_iterations_multiplier, enable && cfi.hasCustomKDFIterationsSupport());
+        // Same shape as the PIM field above: a format property, shown only where the format
+        // has the feature. LUKS answers false and would otherwise offer a field whose value
+        // the formatter drops on the floor.
+        pm.setPropertyState(R.string.keyfiles, enable && cfi.hasKeyfilesSupport());
         pm.setPropertyState(R.string.encryption_algorithm, enable);
         pm.setPropertyState(R.string.hash_algorithm, enable);
         pm.setPropertyState(R.string.fill_free_space_with_random_data, enable);

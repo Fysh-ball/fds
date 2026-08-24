@@ -16,6 +16,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.sovworks.eds.android.R;
+import com.sovworks.eds.android.filemanager.activities.FileManagerActivity;
 import com.sovworks.eds.android.helpers.Util;
 import com.sovworks.eds.android.settings.activities.OpeningOptionsActivity;
 import com.sovworks.eds.android.views.EditSB;
@@ -25,6 +26,8 @@ import com.sovworks.eds.locations.ContainerLocation;
 import com.sovworks.eds.locations.LocationsManager;
 import com.sovworks.eds.locations.Openable;
 import com.trello.rxlifecycle3.components.RxDialogFragment;
+
+import java.util.ArrayList;
 
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
@@ -59,6 +62,11 @@ public abstract class PasswordDialogBase extends RxDialogFragment
     public View onCreateView (LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState)
     {
         View v = inflater.inflate(R.layout.password_dialog, container);
+        // Restored before the button is bound below. A rotation with the picker's result
+        // already in hand would otherwise silently drop the selection, and the resulting
+        // open fails as "wrong password" against a passphrase the user typed correctly.
+        if(savedInstanceState != null && savedInstanceState.containsKey(STATE_KEYFILES))
+            _keyfiles = savedInstanceState.getStringArrayList(STATE_KEYFILES);
         _labelTextView = v.findViewById(R.id.label);
         if (_labelTextView != null)
         {
@@ -120,6 +128,16 @@ public abstract class PasswordDialogBase extends RxDialogFragment
             if(_protectionPasswordEditText != null)
                 _protectionPasswordEditText.setVisibility(View.GONE);
         }
+
+        _keyfilesButton = v.findViewById(R.id.keyfiles_btn);
+        if(_keyfilesButton != null && hasKeyfilesSupport())
+        {
+            _keyfilesButton.setVisibility(View.VISIBLE);
+            _keyfilesButton.setOnClickListener(view -> selectKeyfiles());
+            updateKeyfilesButton();
+        }
+        else if(_keyfilesButton != null)
+            _keyfilesButton.setVisibility(View.GONE);
 
         View passwordLayout = v.findViewById(R.id.password_layout);
         if(passwordLayout!=null)
@@ -200,6 +218,10 @@ public abstract class PasswordDialogBase extends RxDialogFragment
                 if (resultCode == Activity.RESULT_OK)
                     _options = data.getExtras();
                 break;
+            case REQUEST_KEYFILES:
+                if (resultCode == Activity.RESULT_OK && data != null)
+                    onKeyfilesSelected(data);
+                break;
             default:
                 super.onActivityResult(requestCode, resultCode, data);
         }
@@ -235,6 +257,103 @@ public abstract class PasswordDialogBase extends RxDialogFragment
     }
 
     /**
+     * The keyfiles the user picked, or null if the field is not shown.
+     *
+     * Null and empty mean different things here for the same reason they do in
+     * getProtectionPassword(): null is "this dialog never offered keyfiles", empty is "the
+     * user cleared a selection they made on a previous attempt", and the second has to reach
+     * the location or the old list keeps being folded into the passphrase.
+     */
+    public String[] getKeyfiles()
+    {
+        if(!hasKeyfilesSupport())
+            return null;
+        return _keyfiles == null ? new String[0] : _keyfiles.toArray(new String[0]);
+    }
+
+    /**
+     * Whether this container's format mixes keyfiles into the passphrase.
+     *
+     * Same shape as hasHiddenVolumeProtection() and same reason: keyfiles are a property of
+     * the FORMAT. TrueCrypt and VeraCrypt fold a keyfile pool into the passphrase before the
+     * KDF; LUKS does not, it uses a key file as key material outright, which is a different
+     * feature wearing the same word. Offering the field where it cannot mean anything would
+     * invite the user to pick a file and then refuse the mount.
+     */
+    protected boolean hasKeyfilesSupport()
+    {
+        // isPasswordVerificationRequired() is the CREATE path, and it is excluded for a
+        // reason that has nothing to do with whether keyfiles make sense there: they do.
+        // Creation collects them through KeyfilesPropertyEditor in the wizard instead, and
+        // CreateContainerFragmentBase.onPasswordEntered forwards only the passphrase. A
+        // keyfile button shown here on that path would be read by nobody, which is the exact
+        // failure this whole feature exists to avoid.
+        if(!hasPassword() || isPasswordVerificationRequired()
+                || !(_location instanceof ContainerLocation))
+            return false;
+        for(ContainerFormatInfo cfi: ((ContainerLocation) _location).getSupportedFormats())
+            if(cfi != null && cfi.hasKeyfilesSupport())
+                return true;
+        return false;
+    }
+
+    /**
+     * Device files only: allowBrowseContainer is false.
+     *
+     * A keyfile has to be readable by path at open time, and a path inside another container
+     * is only meaningful together with that container's own location and passphrase. Letting
+     * one be picked here would produce a selection that cannot be resolved later, which
+     * arrives as "wrong password" against a passphrase that was right.
+     */
+    protected void selectKeyfiles()
+    {
+        try
+        {
+            startActivityForResult(
+                    FileManagerActivity.getSelectPathIntent(
+                            getActivity(),
+                            null,
+                            true,   // allowMultiSelect: VeraCrypt mixes any number of them
+                            true,   // allowFileSelect
+                            false,  // allowDirSelect
+                            false,  // allowCreateNew
+                            true,   // allowBrowseDevice
+                            false), // allowBrowseContainer: see above
+                    REQUEST_KEYFILES);
+        }
+        catch(Exception e)
+        {
+            com.sovworks.eds.android.Logger.showAndLog(getActivity(), e);
+        }
+    }
+
+    protected void onKeyfilesSelected(Intent data)
+    {
+        ArrayList<String> paths = data.getStringArrayListExtra(LocationsManager.PARAM_PATHS);
+        // An OK result with no paths is the user backing out of the picker with nothing
+        // selected. Treated as a clear rather than ignored, so there is a way to undo a
+        // selection without dismissing the whole dialog.
+        _keyfiles = paths == null ? new ArrayList<>() : paths;
+        updateKeyfilesButton();
+    }
+
+    protected void updateKeyfilesButton()
+    {
+        if(_keyfilesButton == null)
+            return;
+        int n = _keyfiles == null ? 0 : _keyfiles.size();
+        // The button's own context, not Fragment.getString. getString() goes through
+        // getResources(), which throws IllegalStateException the moment the fragment is not
+        // attached to an activity, and this runs from onCreateView where the view exists
+        // before attachment is guaranteed for every host. A View always has a Context, and
+        // it is the inflater's, so the strings resolve identically.
+        android.content.Context ctx = _keyfilesButton.getContext();
+        _keyfilesButton.setText(n == 0
+                ? ctx.getString(R.string.keyfiles_none)
+                : ctx.getString(R.string.keyfiles_selected, n));
+    }
+
+    /**
      * Offered only when opening an existing container.
      *
      * Not while creating one: isPasswordVerificationRequired() is the create path, and there
@@ -262,6 +381,8 @@ public abstract class PasswordDialogBase extends RxDialogFragment
         super.onSaveInstanceState(outState);
         if(_options!=null)
             outState.putAll(_options);
+        if(_keyfiles != null)
+            outState.putStringArrayList(STATE_KEYFILES, _keyfiles);
     }
 
     public boolean hasPassword()
@@ -276,10 +397,16 @@ public abstract class PasswordDialogBase extends RxDialogFragment
     }
 
     protected static final int REQUEST_OPTIONS = 1;
+    // Distinct from REQUEST_OPTIONS because onActivityResult switches on the code and
+    // reusing 1 would feed a picker result into _options.
+    protected static final int REQUEST_KEYFILES = 2;
+    private static final String STATE_KEYFILES = "com.sovworks.eds.android.STATE_KEYFILES";
     protected TextView _labelTextView;
     protected EditSB _passwordEditText,_repeatPasswordEditText,_protectionPasswordEditText;
     protected Openable _location;
     protected Bundle _options;
+    protected Button _keyfilesButton;
+    protected ArrayList<String> _keyfiles;
 
     protected SecureBuffer _passwordResult, _repeatPasswordSB, _protectionPasswordSB;
 

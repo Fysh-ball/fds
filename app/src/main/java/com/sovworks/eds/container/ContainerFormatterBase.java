@@ -22,7 +22,9 @@ import com.sovworks.eds.locations.ContainerLocation;
 import com.sovworks.eds.locations.EDSLocation;
 import com.sovworks.eds.locations.Location;
 import com.sovworks.eds.settings.Settings;
+import com.sovworks.eds.truecrypt.Keyfiles;
 import com.sovworks.eds.truecrypt.StdLayout;
+
 
 import java.io.IOException;
 import java.security.MessageDigest;
@@ -66,6 +68,11 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 		s = in.readString();
 		if(s!=null)
 			setHashFunc(s);
+		// The wizard runs across process boundaries: the fragment that collects the keyfiles
+		// is not the one that formats. A field that is not parcelled here silently arrives
+		// null on the other side, which for keyfiles means a container created without them
+		// and no error anywhere.
+		_keyfiles = in.createStringArray();
 	}
 
 	@Override
@@ -86,6 +93,7 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 			dest.writeString(null);
 		}
 		dest.writeString(_hashFunc != null ? _hashFunc.getAlgorithm() : null);
+		dest.writeStringArray(_keyfiles);
 	}
 
 	protected ContainerFormatterBase()
@@ -139,6 +147,7 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 	}
 
 	protected ContainerFormatInfo _containerFormat;
+	private String[] _keyfiles;
 	protected FileSystemInfo _fileSystemType = new FATInfo();
 	protected FileEncryptionEngine _encryptionEngine;
 	protected MessageDigest _hashFunc;
@@ -263,18 +272,42 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 		return _containerFormat.getVolumeLayout();
 	}
 	
+	/**
+	 * The create-path counterpart of ContainerBasedLocation.getFinalPassword(). Keyfiles are
+	 * folded in here, before the truncation, because that is the order VeraCrypt uses: the
+	 * pool is mixed into the passphrase and the RESULT is what the length limit applies to.
+	 * Reversing the two would produce a container that opens on the desktop and not here, or
+	 * the reverse, and the symptom of either is an apparently wrong passphrase.
+	 *
+	 * The same rule as on the open path: an unreadable keyfile is an error, never a silent
+	 * fall-through. Creating a container with keyfiles the user believes were applied and
+	 * which were not is worse than failing, because they will not find out until the day they
+	 * cannot open it.
+	 */
 	protected void setVolumeLayoutPassword(VolumeLayout layout) throws IOException
 	{
-		if(_password != null)
+		byte[] pass = _password != null ? _password.getDataArray() : new byte[0];
+		try
 		{
-			byte[] pass = _password.getDataArray();
+			byte[] mixed = Keyfiles.applyPaths(pass, _keyfiles);
+			if(mixed != pass)
+			{
+				SecureBuffer.eraseData(pass);
+				pass = mixed;
+			}
 			layout.setPassword(EdsContainerBase.cutPassword(
 					pass, _containerFormat.getMaxPasswordLength()
 			));
+		}
+		finally
+		{
 			SecureBuffer.eraseData(pass);
 		}
-		else
-			layout.setPassword(new byte[0]);
+	}
+
+	public void setKeyfiles(String[] paths)
+	{
+		_keyfiles = paths;
 	}
 
 	protected void setHints(ContainerLocation cont)

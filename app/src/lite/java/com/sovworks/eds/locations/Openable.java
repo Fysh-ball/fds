@@ -19,6 +19,19 @@ public interface Openable extends Location
 	 * asked for every time for that reason, and an empty answer means no protection.
 	 */
 	String PARAM_PROTECTION_PASSWORD = "com.sovworks.eds.android.PROTECTION_PASSWORD";
+	/**
+	 * Absolute paths of the keyfiles to fold into the passphrase, as a String[].
+	 *
+	 * Paths rather than contents: a keyfile can be any size and the whole point of one is
+	 * that it lives somewhere the container does not. Only the first 1 MiB of each is read
+	 * (see truecrypt.Keyfiles), which is the format's own limit, not a shortcut.
+	 *
+	 * Unlike PARAM_PROTECTION_PASSWORD this one MAY be persisted, but only through the same
+	 * protected settings channel a saved passphrase uses, and only when the user has asked
+	 * for the passphrase to be saved. A keyfile list stored in the clear would name the
+	 * files an attacker needs, which is most of the secret.
+	 */
+	String PARAM_KEYFILES = "com.sovworks.eds.android.KEYFILES";
 
 	void setPassword(SecureBuffer pass);
 	boolean hasPassword();

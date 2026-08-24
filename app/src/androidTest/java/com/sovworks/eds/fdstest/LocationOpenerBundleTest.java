@@ -60,8 +60,14 @@ public class LocationOpenerBundleTest
     {
         StubDialog(char[] password, char[] protection)
         {
+            this(password, protection, null);
+        }
+
+        StubDialog(char[] password, char[] protection, String[] keyfiles)
+        {
             _password = password;
             _protection = protection;
+            _keyfilesResult = keyfiles;
             _options = new Bundle();
         }
 
@@ -77,7 +83,14 @@ public class LocationOpenerBundleTest
             return _protection;
         }
 
+        @Override
+        public String[] getKeyfiles()
+        {
+            return _keyfilesResult;
+        }
+
         private final char[] _password, _protection;
+        private final String[] _keyfilesResult;
     }
 
     @Test
@@ -174,6 +187,59 @@ public class LocationOpenerBundleTest
      * through toString would put the value in a String that nothing can wipe. charAt keeps it
      * in the array the assertion already owns.
      */
+
+    @Test
+    public void keyfilesReachTheResultBundle()
+    {
+        Bundle res = new ProbeOpener().resultBundleFor(new StubDialog(
+                "outer".toCharArray(), null, new String[]{"/sdcard/a.bin", "/sdcard/b.bin"}));
+        assertArrayEquals("the keyfile list never reached the result bundle",
+                new String[]{"/sdcard/a.bin", "/sdcard/b.bin"},
+                res.getStringArray(Openable.PARAM_KEYFILES));
+    }
+
+    /**
+     * The control for the arm above, and the same distinction the protection passphrase makes:
+     * null is "this dialog never offered keyfiles", and it must leave the key out entirely.
+     * Writing an empty array would read downstream as "the user cleared the list".
+     */
+    @Test
+    public void aDialogWithNoKeyfileFieldPutsNoKeyfileKeyInTheBundle()
+    {
+        Bundle res = new ProbeOpener().resultBundleFor(
+                new StubDialog("outer".toCharArray(), null, null));
+        assertFalse("a dialog with no keyfile field still wrote the key",
+                res.containsKey(Openable.PARAM_KEYFILES));
+    }
+
+    @Test
+    public void keyfilesAreCopiedOntoTheOpenRequest()
+    {
+        Bundle args = new Bundle();
+        Bundle result = new Bundle();
+        result.putStringArray(Openable.PARAM_KEYFILES, new String[]{"/sdcard/a.bin"});
+        new ProbeOpener().applyTo(args, result);
+        assertArrayEquals("the keyfile list was dropped on the way to the open request",
+                new String[]{"/sdcard/a.bin"}, args.getStringArray(Openable.PARAM_KEYFILES));
+    }
+
+    /**
+     * An empty list has to overwrite a stale one, the same way an empty protection passphrase
+     * does. If it did not, clearing the selection and retrying would keep folding the old
+     * keyfiles into the passphrase, and the retry would fail for a reason the user just removed.
+     */
+    @Test
+    public void anEmptyKeyfileListOverwritesAStaleOne()
+    {
+        Bundle args = new Bundle();
+        args.putStringArray(Openable.PARAM_KEYFILES, new String[]{"/sdcard/stale.bin"});
+        Bundle result = new Bundle();
+        result.putStringArray(Openable.PARAM_KEYFILES, new String[0]);
+        new ProbeOpener().applyTo(args, result);
+        assertEquals("a cleared keyfile list left the stale one in place",
+                0, args.getStringArray(Openable.PARAM_KEYFILES).length);
+    }
+
     private static char[] chars(SecureBuffer sb)
     {
         char[] res = new char[sb.length()];

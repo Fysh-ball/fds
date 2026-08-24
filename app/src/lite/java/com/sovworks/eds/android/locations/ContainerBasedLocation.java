@@ -28,6 +28,8 @@ import com.sovworks.eds.settings.SettingsCommon;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import com.sovworks.eds.truecrypt.Keyfiles;
+
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
@@ -124,10 +126,48 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 			return s == null || s.isEmpty();
 		}
 
+		/**
+		 * Keyfile paths, joined with a newline and put through storeProtectedField so they
+		 * get the same settings-key encryption a saved passphrase gets.
+		 *
+		 * A newline is safe as the separator because these are absolute POSIX paths, where
+		 * the only bytes that cannot appear are NUL and '/'. Storing them in the clear would
+		 * defeat most of the point: a keyfile list names the files the attacker needs, and
+		 * an attacker who has the settings has the list.
+		 */
+		@Override
+		public void setKeyfiles(String[] paths)
+		{
+			if(paths == null || paths.length == 0)
+			{
+				_keyfiles = null;
+				return;
+			}
+			StringBuilder sb = new StringBuilder();
+			for(String p: paths)
+			{
+				if(p == null || p.isEmpty())
+					continue;
+				if(sb.length() > 0)
+					sb.append('\n');
+				sb.append(p);
+			}
+			_keyfiles = sb.length() == 0 ? null : sb.toString();
+		}
+
+		@Override
+		public String[] getKeyfiles()
+		{
+			if(isEmpty(_keyfiles))
+				return new String[0];
+			return _keyfiles.split("\n");
+		}
+
 		@Override
         public void saveToJSONObject(JSONObject jo) throws JSONException
         {
             super.saveToJSONObject(jo);
+            storeProtectedField(jo, SETTINGS_KEYFILES, _keyfiles);
             jo.put(SETTINGS_CONTAINER_FORMAT, _containerFormatName);
             jo.put(SETTINGS_ENC_ENGINE, _encEngineName);
             jo.put(SETTINGS_HASH_FUNC, _hashFuncName);
@@ -140,6 +180,7 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
         public void loadFromJSONOjbect(JSONObject jo) throws JSONException
         {
             super.loadFromJSONOjbect(jo);
+            _keyfiles = loadProtectedString(jo, SETTINGS_KEYFILES);
             _containerFormatName = jo.optString(SETTINGS_CONTAINER_FORMAT, null);
             _encEngineName = jo.optString(SETTINGS_ENC_ENGINE, null);
             _hashFuncName = jo.optString(SETTINGS_HASH_FUNC, null);
@@ -148,6 +189,7 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
             _learnedHashFuncName = jo.optString(SETTINGS_LEARNED_HASH_FUNC, null);
         }
 
+        private static final String SETTINGS_KEYFILES = "keyfiles";
         private static final String SETTINGS_CONTAINER_FORMAT = "container_format";
         private static final String SETTINGS_ENC_ENGINE = "encryption_engine";
         private static final String SETTINGS_HASH_FUNC = "hash_func";
@@ -157,6 +199,7 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 
         private String _containerFormatName, _hashFuncName, _encEngineName;
         private String _learnedFormatName, _learnedHashFuncName, _learnedEncEngineName;
+        private String _keyfiles;
     }
 
     public ContainerBasedLocation(Uri uri, LocationsManagerBase lm, Context context, Settings settings) throws Exception
@@ -335,13 +378,41 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 	 * EdsContainer, fail to open any hidden volume, and refuse the whole mount: the user who
 	 * simply left the field blank would be told their container is broken.
 	 */
-	private byte[] getProtectionPasswordBytes()
+	/**
+	 * The protection passphrase gets the same keyfile fold the mount passphrase gets, for the
+	 * same reason: a hidden volume made with keyfiles has a header that the bare passphrase
+	 * cannot decrypt, so without this, protecting one is simply impossible.
+	 *
+	 * It fails loudly rather than quietly when that happens, which is why this was a
+	 * correctness gap and not a second silent downgrade: initHiddenVolumeProtection throws
+	 * HiddenVolumeProtectionFailedException when no hidden volume opens, and does not fall
+	 * through to an unprotected read-write mount.
+	 *
+	 * One list, used for both volumes. TrueCrypt and VeraCrypt let the outer and the hidden
+	 * volume carry different keyfiles; this app has one list per location and no UI for a
+	 * second, so a hidden volume made with a different set still cannot be protected here.
+	 * That is the same refusal as before rather than a new one.
+	 *
+	 * An empty passphrase is meaningful once keyfiles are present: keyfiles alone are valid
+	 * key material. Without them an empty passphrase still means "no protection asked for".
+	 */
+	private byte[] getProtectionPasswordBytes() throws IOException
 	{
 		SecureBuffer sb = getSharedData().hiddenVolumeProtectionPassword;
 		if(sb == null)
 			return null;
 		byte[] b = sb.getDataArray();
-		return b != null && b.length > 0 ? b : null;
+		if(b == null)
+			return null;
+		String[] kf = getKeyfiles();
+		if(b.length == 0 && (kf == null || kf.length == 0))
+			return null;
+		byte[] mixed = Keyfiles.applyPaths(b, kf);
+		// The caller zeroes what it gets back. The unmixed copy is a separate array from here
+		// on and nothing else will ever touch it, so it is erased here.
+		if(mixed != b)
+			Arrays.fill(b, (byte) 0);
+		return mixed;
 	}
 
 	/**
@@ -448,6 +519,15 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 			prot.close();
 			getSharedData().hiddenVolumeProtectionPassword = null;
 		}
+		// Dropped on close for the same reason, and with the same exception the passphrase
+		// has: getKeyfiles() falls back to the external settings, so a list the user chose to
+		// SAVE survives this and a list they merely typed for one mount does not.
+		//
+		// Dropped, not wiped. These are Strings: the characters live on the heap wherever the
+		// picker and the JSON parser put them and there is no array to zero. That is a real
+		// difference from the passphrase above and it is why paths, not contents, are what
+		// this field holds.
+		getSharedData().keyfiles = null;
 		com.sovworks.eds.android.Logger.debug("Container has been closed");
 	}
 
@@ -461,6 +541,31 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 	public ContainerBasedLocation copy()
 	{
 		return new ContainerBasedLocation(this);
+	}
+
+	/**
+	 * The keyfiles for the next open. An empty or null list means the passphrase alone,
+	 * which is what every container made without keyfiles needs.
+	 *
+	 * Transient by design, like the protection passphrase. What gets REMEMBERED is the
+	 * external settings copy, and that is only written when the user asked for the
+	 * passphrase to be saved. Setting keyfiles for one mount never persists them.
+	 */
+	@Override
+	public synchronized void setKeyfiles(String[] paths)
+	{
+		getSharedData().keyfiles = paths;
+	}
+
+	@Override
+	public synchronized String[] getKeyfiles()
+	{
+		String[] res = getSharedData().keyfiles;
+		if(res != null && res.length > 0)
+			return res;
+		// Nothing set for this mount, so fall back to what was remembered for this location.
+		// Same precedence as getSelectedPassword: live value first, stored second.
+		return getExternalSettings().getKeyfiles();
 	}
 
 	@Override
@@ -490,6 +595,32 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 		return EdsContainer.getSupportedFormats();
 	}
 
+	/**
+	 * Fold the keyfiles into the passphrase, which is the whole of what a keyfile does.
+	 *
+	 * This is the single insertion point for the open path. getFinalPassword() exists in
+	 * OMLocationBase as a pass-through hook for exactly this kind of override and is called
+	 * from one place, attemptOpen(), immediately before EdsContainer.open(). Doing it here
+	 * rather than inside the container keeps the container ignorant of the filesystem: it is
+	 * handed bytes, as it was before.
+	 *
+	 * Failing to read a keyfile is a hard error, never a silent fall-through to the bare
+	 * passphrase. A missing keyfile and a wrong keyfile are the same thing to the KDF, so a
+	 * fall-through would present as "wrong password" against a container whose passphrase
+	 * was right, and the user would retype it forever. The IOException carries the path.
+	 */
+	@Override
+	protected byte[] getFinalPassword() throws IOException
+	{
+		byte[] pass = super.getFinalPassword();
+		byte[] mixed = Keyfiles.applyPaths(pass, getKeyfiles());
+		// The caller zeroes what it gets back. The pre-keyfile passphrase is a separate array
+		// from here on and nothing else will ever touch it, so it is erased here.
+		if(mixed != pass && pass != null)
+			Arrays.fill(pass, (byte) 0);
+		return mixed;
+	}
+
 	protected static class SharedData extends EDSLocationBase.SharedData
 	{
 		public SharedData(String id, EDSLocationBase.InternalSettings settings, Location location, Context context)
@@ -505,6 +636,12 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 		 * runs against is not the copy the dialog set it on.
 		 */
 		public SecureBuffer hiddenVolumeProtectionPassword;
+		/**
+		 * Keyfile paths for this mount. Beside the passphrase for the same reason: the copy
+		 * of this location the opening task runs against is not the copy the dialog set them
+		 * on, and every copy() has to see the same list.
+		 */
+		public String[] keyfiles;
 	}
 
 	public static final int MAX_PASSWORD_LENGTH = 64;

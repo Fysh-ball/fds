@@ -17,6 +17,14 @@ public interface ContainerLocation extends EDSLocation
         String getContainerFormatName();
         String getEncEngineName();
         String getHashFuncName();
+
+        /**
+         * The remembered keyfile paths, or an empty array. Stored through
+         * storeProtectedField, so they are encrypted with the settings protection key and a
+         * lock that drops that key drops these with it.
+         */
+        void setKeyfiles(String[] paths);
+        String[] getKeyfiles();
     }
     @Override
     ExternalSettings getExternalSettings();
@@ -29,6 +37,18 @@ public interface ContainerLocation extends EDSLocation
      * meaningless for a location that cannot contain a second volume.
      */
     void setHiddenVolumeProtectionPassword(SecureBuffer pass);
+
+    /**
+     * The keyfiles to fold into the passphrase for the next open. Null or empty means the
+     * passphrase alone.
+     *
+     * On ContainerLocation rather than Openable for the same reason as the protection
+     * passphrase: only the TrueCrypt family has keyfiles, and a format that does not is
+     * asked about it by ContainerFormatInfo.hasKeyfilesSupport() rather than being handed a
+     * list it would ignore.
+     */
+    void setKeyfiles(String[] paths);
+    String[] getKeyfiles();
     EdsContainer getEdsContainer() throws IOException;
     List<ContainerFormatInfo> getSupportedFormats();
 }
