@@ -186,9 +186,15 @@ public class LocationsServiceBase extends Service
 				}
 			};
 			// No RECEIVER_EXPORTED / RECEIVER_NOT_EXPORTED flag: that is required from
-			// targetSdk 34 and this app is held at 28. Raising targetSdk in M2 must add
-			// ContextCompat.registerReceiver(..., RECEIVER_NOT_EXPORTED) at all eighteen
-			// call sites in this tree, or the app crashes on first start on Android 14.
+			// targetSdk 34 and this app is held at 28. Raising targetSdk in M2 must flag
+			// all eighteen Context.registerReceiver sites in this tree (a nineteenth call
+			// goes through LocalBroadcastManager and takes no flag), or the app crashes on
+			// first start on Android 14.
+			//
+			// NOT all NOT_EXPORTED. This one is ACTION_SCREEN_OFF, a protected system
+			// broadcast: marking it NOT_EXPORTED compiles and ships and then the receiver
+			// is never called, which disables the screen-off lock without any error at
+			// all. README's M2 entry has the split.
 			registerReceiver(sor, new IntentFilter(Intent.ACTION_SCREEN_OFF));
 			_screenOffReceiver = sor;
         }
