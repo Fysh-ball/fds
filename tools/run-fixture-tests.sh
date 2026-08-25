@@ -162,13 +162,17 @@ if [ -n "$FILTER" ]; then
     ARGS+=("-Pandroid.testInstrumentationRunnerArguments.class=$FILTER")
     echo "filter: $FILTER"
 else
-    # Four things are @LargeTest, and every one of them is a negative sweep with no early
-    # exit, so each container tried pays the whole layout and hash matrix including
-    # VeraCrypt at 500,000 iterations against both headers:
+    # Five things are @LargeTest. Four are negative sweeps with no early exit, so each
+    # container tried pays the whole layout and hash matrix including VeraCrypt at 500,000
+    # iterations against both headers:
     #   UnsupportedMatrixTest                              41 containers, hours
     #   KeyfileTest.aKeyfileContainerStaysShutWithoutIts.. 3 containers, 29 min measured
     #   TrueCryptFixtureTest.theUnsupportedCascadesDoNot.. 2 containers, 1337 s measured
     #   TrueCryptFixtureTest.aWrongPassphraseDoesNotOpen.. 9 containers, 6178 s measured
+    # The fifth is expensive for the same reason without being a negative test at all:
+    #   HiddenGeometryTest                                 2 opens, 9 min measured
+    # It opens the HIDDEN volume, and reaching the hidden layout means trying and rejecting
+    # every cheaper one first, so a hidden open costs 500 s against 29 s for the outer.
     # The TrueCrypt pair is the counterintuitive one: TrueCrypt uses 1000 iterations where
     # VeraCrypt uses 500,000, so its POSITIVE arms take about 3 seconds for all nine
     # fixtures. It is the refusal that is expensive, not the format.

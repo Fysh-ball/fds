@@ -168,10 +168,31 @@ public class StdLayout extends VolumeLayoutBase
 	protected static final short DATA_AREA_KEY_OFFSET = 256;
 	protected static final int SALT_SIZE = 64;	
 	protected static final int VOLUME_SIZE_OFFSET = 116;
+	/**
+	 * "Size of hidden volume in bytes, 0 for a normal volume". Read but not acted on: the
+	 * open path takes the data area's start and length from offsets 108 and 116 and does not
+	 * need this. It is parsed because CREATING a hidden volume has to write it, and writing a
+	 * field whose real contents nobody has looked at is how a container ends up subtly
+	 * malformed in a way only another implementation notices. HiddenGeometryTest asserts what
+	 * a desktop VeraCrypt actually puts here, in both headers.
+	 */
+	protected static final int HIDDEN_VOLUME_SIZE_OFFSET = 92;
 
 	protected static final byte[] TC_SIG = {'T','R','U','E'};
 	
-	protected long _encryptedAreaStart, _volumeSize,_inputSize; 
+	protected long _encryptedAreaStart, _volumeSize,_inputSize;
+	protected long _declaredHiddenVolumeSize;
+
+	/**
+	 * Whatever the header carries at offset 92, exactly as read. Diagnostic only: nothing in
+	 * the open path branches on it, so a container whose field is wrong still opens the same
+	 * way it always did.
+	 */
+	public long getDeclaredHiddenVolumeSize()
+	{
+		return _declaredHiddenVolumeSize;
+	}
+
 	
 	protected void prepareEncryptionEngineForPayload() throws EncryptionEngineException
 	{
@@ -468,11 +489,10 @@ public class StdLayout extends VolumeLayoutBase
 		//skip header creation time
 		//offset+=8;
 		//offset 92
-		//hidden volume size
-		//Util.bytesToLong(data,offset);
-		//if(size!=0)
-		//	throw new UnsupportedContainerTypeException();
-		//offset+=8;
+		// Hidden volume size. Upstream read it and threw UnsupportedContainerTypeException on
+		// anything non-zero, which is why that code is commented out rather than deleted: it
+		// refused every hidden volume. Recorded here and acted on nowhere.
+		_declaredHiddenVolumeSize = bb.getLong(HIDDEN_VOLUME_SIZE_OFFSET);
 		//offset 100
 		//Volume data size
 		//Util.bytesToLong(data,offset);
