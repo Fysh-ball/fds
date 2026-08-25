@@ -15,10 +15,17 @@ public class FileSystemTypePropertyEditor extends ChoiceDialogPropertyEditor
 
     public FileSystemTypePropertyEditor(CreateContainerFragmentBase createContainerFragment)
     {
+        // The host's context, not Fragment.getString, for the reason already documented on
+        // PasswordDialogBase.updateKeyfilesButton: getString() goes through getResources(),
+        // which throws IllegalStateException the moment the fragment is not attached to an
+        // activity. Every other property editor in this package resolves its strings through
+        // getHost().getContext(), and getContext() is the method PropertyEditor.Host actually
+        // defines; this was the one site reaching past the interface to the Fragment. The
+        // strings resolve identically, since the host's context is the activity.
         super(createContainerFragment,
                 R.string.file_system_type,
-                createContainerFragment.getString(R.string.file_system_type),
-                createContainerFragment.getString(R.string.file_system_type_desc, GlobalConfig.EXFAT_MODULE_URL),
+                createContainerFragment.getContext().getString(R.string.file_system_type),
+                createContainerFragment.getContext().getString(R.string.file_system_type_desc, GlobalConfig.EXFAT_MODULE_URL),
                 createContainerFragment.getTag());
     }
 

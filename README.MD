@@ -395,11 +395,32 @@ offsets it computes on its own, refuses the outer passphrase against the hidden
 header, and refuses a passphrase nobody set. A container only this code can open
 is a container the user cannot recover.
 
-Not done: the wizard does not cap the hidden size by what the outer filesystem
-has free, and there is no on-device test that drives the wizard UI itself. The
-size and credential rules are enforced twice, in the wizard before the file
-exists and in the layout at format time, and `HiddenVolumeArgsTest` requires the
-two to agree to the sector.
+The wizard itself is now measured. `CreateContainerWizardTest` builds the real
+fragment and calls `onCreateView`, the seam that assembles the property list and
+runs the format editor's load, and reads back which rows actually reached the
+screen. That closes the gap this section used to record. It matters in both
+directions and neither one crashes: a hidden volume offered for LUKS collects a
+size and a passphrase the formatter has nowhere to put, so the user believes in a
+hidden volume that was never written, which is the whole feature failing silently
+in the one situation it exists for; a hidden volume not offered for VeraCrypt is
+simply unreachable from the app, and every test listed above still passes,
+because none of them go through this screen.
+
+The hidden rows are checked against `getHiddenVolumeLayout()` rather than against
+`hasHiddenContainerSupport()`, which is the flag the wizard reads. Asserting the
+flag would restate the line under test and would agree with a format that
+answered wrongly; the layout is the object the container code actually uses to
+write a hidden header, and it is a separate override on each format.
+
+Not done: the wizard still does not cap the hidden size by what the outer
+filesystem has free. The size and credential rules are enforced twice, in the
+wizard before the file exists and in the layout at format time, and
+`HiddenVolumeArgsTest` requires the two to agree to the sector. Two seams around
+the wizard remain unmeasured: `onCreate` is not run, so the savedInstanceState
+path that restores the state bundle after a rotation or a process death is not
+covered, and `saveProperties` is not run, so what the editors WRITE back into the
+bundle when the user edits a field sits between this class and
+`HiddenVolumeArgsTest` with neither one on it.
 
 ### Keyfiles
 
@@ -776,8 +797,10 @@ removed. The constant and its receiver are left in place, unused.
   own, all gated on `hasHiddenContainerSupport()`, and both refusals happen before
   the container file is touched. The geometry was measured from real VeraCrypt
   output before any code was written to produce it, and `cryptsetup` reads back
-  what FDS creates. Outstanding within M3: the wizard does not cap the hidden size
-  by the outer volume's free space, and no test drives the wizard UI itself. The
+  what FDS creates. The wizard screen itself is measured now, by
+  `CreateContainerWizardTest`. Outstanding within M3: the wizard does not cap the
+  hidden size by the outer volume's free space, and neither the rotation path nor
+  what the editors write back into the state bundle is covered. The
   standing warning still applies and is not a bug to fix: creating a hidden volume
   inside an outer volume that already holds files overwrites them, which is why
   the size field defaults to 0 and says so
@@ -832,6 +855,7 @@ the crypto can only be exercised on a real ABI.
 | `InternalBroadcastTest` | every broadcast that carries a container URI names this package, so it is not delivered device-wide | the intent's own `getPackage()`, against a plain intent as the control |
 | `ProviderExposureTest` | `MainContentProvider` declares a signature-level permission AND `grantUriPermissions`, which are the two manifest properties that decide who may read it | `PackageManager`, with `ContainersDocumentProvider`'s `MANAGE_DOCUMENTS` as the control. The refusal itself is measured across a uid boundary by `tools/provider-exposure-check.sh`, which this test cannot do |
 | `ManifestExportTest` | which components another app may start, read off the installed package rather than the manifest source, with the list exhaustive so a newly added exported component fails rather than passes unmentioned | `PackageManager`, plus an emptiness control, since every arm reads one call and a short answer would let all of them pass |
+| `CreateContainerWizardTest` | which fields the creation wizard puts on the screen, for every supported format: the hidden volume rows appear exactly where the format has a hidden volume layout, keyfiles and PIM follow their own format flags, EncFs and add-an-existing both drop the container fields, the first screen asks only which way to go, a hidden volume is not the default, and the list is exhaustive so a field added later fails rather than passes unmentioned | each format's `getHiddenVolumeLayout()`, a different authority than the flag the wizard reads, plus an emptiness control and ten known-bad builds |
 | `OpenHintTest` | a hash hint replaces the search with one derivation; a successful open reports the format, cipher and hash it used; those survive the settings round-trip; a hidden open is distinguishable from an outer one | desktop VeraCrypt 1.26, and the container's own progress reporter |
 
 Every arm of `HardeningTest` has been run against a build with that specific
@@ -870,6 +894,48 @@ already broken.
 In both runs the other tests passed, which is the half that matters: it says the
 known-bad build was still a working build, so the failure was the defect and not
 a broken copy.
+
+`CreateContainerWizardTest` was run against ten known-bad builds, one mutation at
+a time, and all eleven arms turned red at least once. The full sweep is in
+`tools/wizard-knownbad.py`.
+
+| Known-bad | Arms it turned |
+|---|---|
+| `hidden` ignores the format | the LUKS control, and the layout arm |
+| `hidden` always false | the VeraCrypt arm, keyfiles, the layout arm, and the escape arm |
+| keyfiles ignore the format | keyfiles |
+| PIM ignores the format | PIM |
+| passphrase asked when adding an existing container | add-an-existing |
+| EncFs keeps the container fields | EncFs, and four format arms besides |
+| hidden size defaulting to 100 MB | a hidden volume is not the default |
+| the first screen enabling the passphrase row | the first screen |
+| a row carrying an id this test was never told about | the escape arm |
+| `commitProperties` never adding anything to the screen | ten of the eleven |
+
+The last row is the one worth reading. `ManifestExportTest` has the opposite
+result recorded above: on an empty list two of its arms go GREEN, because an
+assertion that something is ABSENT is satisfied by a screen with nothing on it.
+Every absence arm here also names something that must still be there, so an empty
+screen fails all four rather than passing them. The single arm that stays green,
+`aHiddenVolumeIsNotOfferedByDefault`, asks the editor what value it loaded rather
+than whether the row reached the screen, and the row is covered by the VeraCrypt
+arm beside it.
+
+Dropping the format check on the hidden rows does NOT turn the keyfiles arm,
+which was the one expectation in the sweep that was wrong. It is the test that is
+right: `hidden_volume_keyfiles` carries a second gate of its own, and LUKS
+answering false to `hasKeyfilesSupport()` blocks it whatever the hidden gate
+says. That arm turns under four other mutations.
+
+One production line changed to make this measurable, and it was not a change made
+to satisfy the test. `FileSystemTypePropertyEditor` resolved its two strings
+through `Fragment.getString`, which goes through `getResources()` and throws the
+moment the fragment is not attached to an activity. Every other property editor
+in the package resolves through `getHost().getContext()`, which is the method
+`PropertyEditor.Host` actually defines, and `PasswordDialogBase` already carries
+the same fix with the same reasoning written next to it. This was the one site
+reaching past the interface to the Fragment. The strings resolve identically at
+runtime, where the host's context is the activity.
 
 `LocationOpenerBundleTest` pins one asymmetry that looks like a copy-paste
 mistake and is not. An empty PROTECTION passphrase overwrites a stale one,
