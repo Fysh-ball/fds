@@ -17,6 +17,7 @@ import com.sovworks.eds.fs.FileSystemInfo;
 import com.sovworks.eds.fs.Path;
 import com.sovworks.eds.fs.RandomAccessIO;
 import com.sovworks.eds.fs.fat.FATInfo;
+import com.sovworks.eds.truecrypt.HiddenLayout;
 import com.sovworks.eds.fs.fat.FatFS;
 import com.sovworks.eds.locations.ContainerLocation;
 import com.sovworks.eds.locations.EDSLocation;
@@ -148,6 +149,11 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 
 	protected ContainerFormatInfo _containerFormat;
 	private String[] _keyfiles;
+	/** Zero means "no hidden volume", which is what every existing caller gets. */
+	private long _hiddenVolumeSize;
+	private SecureBuffer _hiddenPassword;
+	private String[] _hiddenKeyfiles;
+	private FileSystemInfo _hiddenFileSystemType = new FATInfo();
 	protected FileSystemInfo _fileSystemType = new FATInfo();
 	protected FileEncryptionEngine _encryptionEngine;
 	protected MessageDigest _hashFunc;
@@ -163,14 +169,7 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 		if (_containerSize < 1024L * 1024L)
 			throw new IllegalStateException("Container size is too small");
 
-		VolumeLayout layout = getLayout();
-		setVolumeLayoutPassword(layout);
-		if(_numKDFIterations > 0)
-			layout.setNumKDFIterations(_numKDFIterations);
-		if(_encryptionEngine!=null)
-			layout.setEngine(_encryptionEngine);
-		if(_hashFunc!=null)
-			layout.setHashFunc(_hashFunc);
+		VolumeLayout layout = prepareNewLayout();
 
 		/*Path contPath = location.getCurrentPath();
 		if(!contPath.isFile())
@@ -194,6 +193,27 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 		}
 		return createContainerBasedLocation(location, layout);
 
+	}
+
+	/**
+	 * The outer volume's layout, configured from this formatter's settings and ready to be
+	 * formatted.
+	 *
+	 * Extracted from createLocation so that the container creation path can be exercised
+	 * without a Location. A test that assembled its own layout instead would be testing its
+	 * own assembly, and the ordering here is exactly the part worth covering.
+	 */
+	protected VolumeLayout prepareNewLayout() throws IOException
+	{
+		VolumeLayout layout = getLayout();
+		setVolumeLayoutPassword(layout);
+		if(_numKDFIterations > 0)
+			layout.setNumKDFIterations(_numKDFIterations);
+		if(_encryptionEngine!=null)
+			layout.setEngine(_encryptionEngine);
+		if(_hashFunc!=null)
+			layout.setHashFunc(_hashFunc);
+		return layout;
 	}
 
 	protected RandomAccessIO getIO(Location targetLocation) throws IOException
@@ -310,6 +330,46 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 		_keyfiles = paths;
 	}
 
+	/**
+	 * Asks for a hidden volume of this many bytes inside the container being created.
+	 *
+	 * Zero, the default, means no hidden volume, so nothing about the existing create path
+	 * changes until a caller sets this.
+	 *
+	 * The size is NOT checked against the outer volume's free space here, and cannot be: a
+	 * hidden volume that overlaps outer file data is well formed and opens correctly right up
+	 * until either volume is written to. Choosing a size the outer filesystem can actually
+	 * spare is the caller's job.
+	 */
+	public void setHiddenVolumeSize(long sizeInBytes)
+	{
+		_hiddenVolumeSize = sizeInBytes;
+	}
+
+	/**
+	 * The hidden volume's passphrase, which must differ from the outer volume's.
+	 *
+	 * If the two matched, the outer passphrase would open the hidden volume and the whole
+	 * point of the arrangement would be lost. That is checked at format time rather than
+	 * here, because the keyfile fold can make two different passphrases produce the same key
+	 * material and two identical ones produce different key material.
+	 */
+	public void setHiddenVolumePassword(SecureBuffer pass)
+	{
+		_hiddenPassword = pass;
+	}
+
+	/** The hidden volume's keyfiles, which may differ from the outer volume's. */
+	public void setHiddenVolumeKeyfiles(String[] paths)
+	{
+		_hiddenKeyfiles = paths;
+	}
+
+	public void setHiddenVolumeFileSystemType(FileSystemInfo fsInfo)
+	{
+		_hiddenFileSystemType = fsInfo;
+	}
+
 	protected void setHints(ContainerLocation cont)
 	{
 		cont.getExternalSettings().setContainerFormatName(_containerFormat.getFormatName());
@@ -327,6 +387,14 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 
 	protected void formatTCBasedContainer(RandomAccessIO io, com.sovworks.eds.truecrypt.FormatInfo containerFormat, StdLayout layout, long containerSize, boolean randFreeSpace) throws IOException, ApplicationException
 	{
+		// Before anything is written. Every reason a hidden volume request can be refused is
+		// known from the settings alone, and refusing after the outer volume is formatted
+		// leaves a container the user neither asked for nor can tell apart from a good one.
+		if(_hiddenVolumeSize > 0)
+		{
+			requireHiddenVolumeCredentials();
+			HiddenLayout.checkGeometry(containerSize, _hiddenVolumeSize);
+		}
 		if(randFreeSpace)
 		{
 			io.seek(0);
@@ -341,6 +409,110 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 		layout.setContainerSize(containerSize);
 		layout.initNew();
 		containerFormat.formatContainer(io, layout, _fileSystemType);
+		if(_hiddenVolumeSize > 0)
+			formatHiddenVolume(io, containerFormat, containerSize);
+	}
+
+	/**
+	 * Writes a hidden volume into the container the outer volume was just formatted into.
+	 *
+	 * Order matters and it is the only order that works. The outer volume is formatted first
+	 * because formatting it writes random data over the entire 128 KiB front header region,
+	 * which includes the hidden volume's header slot at 64 KiB. Doing the hidden volume first
+	 * would see its header overwritten and the volume silently lost, and the container would
+	 * still open as a perfectly ordinary one, so nothing would report it.
+	 *
+	 * The hidden volume gets its OWN engine and hash instances rather than the outer volume's.
+	 * The formatter holds one FileEncryptionEngine object and hands it to whatever layout asks;
+	 * sharing it here would mean initialising it with the hidden volume's master key while the
+	 * outer layout still holds a reference to it, and the outer layout is used immediately
+	 * afterwards to build the location that gets returned to the caller.
+	 */
+	protected void formatHiddenVolume(RandomAccessIO io,
+			com.sovworks.eds.truecrypt.FormatInfo containerFormat, long containerSize)
+			throws IOException, ApplicationException
+	{
+		VolumeLayout vl = containerFormat.getHiddenVolumeLayout();
+		if(!(vl instanceof HiddenLayout))
+			throw new IllegalStateException(containerFormat.getFormatName()
+					+ " does not provide a hidden volume layout, so a hidden volume cannot "
+					+ "be created in it");
+		HiddenLayout hidden = (HiddenLayout) vl;
+
+		if(_encryptionEngine != null)
+		{
+			FileEncryptionEngine ownCopy = (FileEncryptionEngine) VolumeLayoutBase.findCipher(
+					hidden.getSupportedEncryptionEngines(),
+					_encryptionEngine.getCipherName(),
+					_encryptionEngine.getCipherModeName());
+			if(ownCopy == null)
+				throw new IllegalStateException("the hidden volume layout does not support "
+						+ _encryptionEngine.getCipherName() + "-"
+						+ _encryptionEngine.getCipherModeName()
+						+ ", which the outer volume was created with");
+			hidden.setEngine(ownCopy);
+		}
+		if(_hashFunc != null)
+		{
+			MessageDigest ownCopy = VolumeLayoutBase.findHashFunc(
+					hidden.getSupportedHashFuncs(), _hashFunc.getAlgorithm());
+			if(ownCopy == null)
+				throw new IllegalStateException("the hidden volume layout does not support "
+						+ _hashFunc.getAlgorithm()
+						+ ", which the outer volume was created with");
+			hidden.setHashFunc(ownCopy);
+		}
+		if(_numKDFIterations > 0)
+			hidden.setNumKDFIterations(_numKDFIterations);
+
+		setHiddenVolumeLayoutPassword(hidden);
+		hidden.initNewHiddenVolume(containerSize, _hiddenVolumeSize);
+		hidden.initNew();
+		containerFormat.formatHiddenVolume(io, hidden, _hiddenFileSystemType);
+	}
+
+	/**
+	 * The hidden volume's counterpart of setVolumeLayoutPassword, with its own passphrase and
+	 * its own keyfile list.
+	 *
+	 * A hidden volume with no passphrase of its own is refused rather than defaulted to the
+	 * outer one. Keyfiles alone are valid key material, so an empty passphrase is allowed once
+	 * keyfiles are present, and only the both-empty case is rejected.
+	 */
+	/**
+	 * One site for one rule. Called early, from formatTCBasedContainer, so a bad request
+	 * costs nothing, and again where the password is actually used, so the rule cannot be
+	 * bypassed by a caller that reaches the layout another way.
+	 */
+	protected void requireHiddenVolumeCredentials()
+	{
+		if((_hiddenPassword == null || _hiddenPassword.length() == 0)
+				&& (_hiddenKeyfiles == null || _hiddenKeyfiles.length == 0))
+			throw new IllegalStateException("a hidden volume needs a passphrase or keyfiles of "
+					+ "its own: sharing the outer volume's would let the outer passphrase open "
+					+ "it, which is the one thing a hidden volume exists to prevent");
+	}
+
+	protected void setHiddenVolumeLayoutPassword(VolumeLayout layout) throws IOException
+	{
+		requireHiddenVolumeCredentials();
+		byte[] pass = _hiddenPassword != null ? _hiddenPassword.getDataArray() : new byte[0];
+		try
+		{
+			byte[] mixed = Keyfiles.applyPaths(pass, _hiddenKeyfiles);
+			if(mixed != pass)
+			{
+				SecureBuffer.eraseData(pass);
+				pass = mixed;
+			}
+			layout.setPassword(EdsContainerBase.cutPassword(
+					pass, _containerFormat.getMaxPasswordLength()
+			));
+		}
+		finally
+		{
+			SecureBuffer.eraseData(pass);
+		}
 	}
 	
 

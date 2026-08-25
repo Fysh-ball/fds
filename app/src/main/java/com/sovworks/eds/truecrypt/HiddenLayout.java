@@ -61,6 +61,22 @@ public class HiddenLayout extends StdLayout
      */
     public void initNewHiddenVolume(long containerSize, long hiddenVolumeSize)
     {
+        checkGeometry(containerSize, hiddenVolumeSize);
+        _inputSize = containerSize;
+        _volumeSize = hiddenVolumeSize;
+        _encryptedAreaStart = containerSize - RESERVED_HEADER_SIZE - hiddenVolumeSize;
+    }
+
+    /**
+     * Throws if a hidden volume of this size cannot be placed in a container of this size.
+     *
+     * Static and separate from initNewHiddenVolume so the container formatter can ask the
+     * question BEFORE it writes anything. Asking afterwards leaves a formatted outer volume
+     * on disk that the user did not get to keep, and the answer does not depend on any of
+     * the writing.
+     */
+    public static void checkGeometry(long containerSize, long hiddenVolumeSize)
+    {
         if(containerSize % SECTOR_SIZE != 0)
             throw new IllegalArgumentException("container size " + containerSize
                     + " is not a multiple of the " + SECTOR_SIZE + " byte sector size, so no "
@@ -82,10 +98,6 @@ public class HiddenLayout extends StdLayout
                     + " bytes does not fit in a container of " + containerSize
                     + " bytes: it would start at " + start + ", inside the header region "
                     + "that ends at " + (2L * HEADER_SIZE));
-
-        _inputSize = containerSize;
-        _volumeSize = hiddenVolumeSize;
-        _encryptedAreaStart = start;
     }
 
     /**

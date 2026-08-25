@@ -92,6 +92,37 @@ public class FormatInfo implements ContainerFormatInfo
 		et.close();
 	}
 	
+	/**
+	 * Writes a hidden volume's header and filesystem into a container whose OUTER volume is
+	 * already formatted.
+	 *
+	 * Deliberately not a variant of formatContainer. That method sets the file length, then
+	 * writes random data over the whole 128 KiB front header region, then writes the header.
+	 * Doing any of that here would destroy the outer volume it is supposed to hide inside:
+	 * the random fill covers the outer header at offset 0, and the length change would move
+	 * the backup headers. The only writes this makes are the hidden header, at offset 64 KiB
+	 * and again in the last 64 KiB, and the hidden volume's own filesystem inside its data
+	 * area.
+	 *
+	 * The caller owns the hard part. The layout must already carry a data area that fits in
+	 * the outer volume's FREE space, which nothing at this level can verify.
+	 */
+	public void formatHiddenVolume(RandomAccessIO io, VolumeLayout layout, FileSystemInfo fsType)
+			throws IOException, ApplicationException
+	{
+		StdLayout hidden = (StdLayout) layout;
+		hidden.writeHeader(io);
+		RandomAccessIO et = getEncryptedRandomAccessIO(io, hidden);
+		try
+		{
+			hidden.formatFS(et, fsType);
+		}
+		finally
+		{
+			et.close();
+		}
+	}
+
 	@Override
 	public String toString()
 	{

@@ -27,15 +27,25 @@ final class ContainerPayload
         try
         {
             c.open(password);
-            FileSystem fs = c.getEncryptedFS(true);
-            Map<String, String> out = new LinkedHashMap<>();
-            walk(fs.getRootPath(), out, 0);
-            return out;
+            return list(c.getEncryptedFS(true));
         }
         finally
         {
             closeQuietly(c);
         }
+    }
+
+    /**
+     * Every file in an already mounted volume as relative path -> sha256.
+     *
+     * Separate from read() so a caller that has paid for an open can list without paying
+     * again: reaching a hidden volume costs orders of magnitude more than reading it.
+     */
+    static Map<String, String> list(FileSystem fs) throws Exception
+    {
+        Map<String, String> out = new LinkedHashMap<>();
+        walk(fs.getRootPath(), out, 0);
+        return out;
     }
 
     private static void walk(Path dir, Map<String, String> out, int depth) throws Exception

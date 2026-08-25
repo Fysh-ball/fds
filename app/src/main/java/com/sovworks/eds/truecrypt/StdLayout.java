@@ -38,7 +38,13 @@ public class StdLayout extends VolumeLayoutBase
 	@Override
 	public void initNew()
 	{
-		super.initNew();
+		// Defaults BEFORE super.initNew(), not after. VolumeLayoutBase.initNew throws
+		// IllegalStateException("Encryption engine is not set") when _encEngine is null, so
+		// with the calls the other way round the AESXTS default below could never be reached
+		// and creating a container without an explicitly chosen cipher threw instead of
+		// defaulting. The default was dead code, not a fallback.
+		if(_encEngine == null)
+			setEngine(new AESXTS());
 		if(_hashFunc == null) try
 		{
 			_hashFunc = MessageDigest.getInstance("SHA-512");
@@ -47,8 +53,7 @@ public class StdLayout extends VolumeLayoutBase
 		{
 			throw new RuntimeException("SHA-512 is not available", e);
 		}
-		if(_encEngine == null)
-			setEngine(new AESXTS());
+		super.initNew();
 	}
 
 	protected long getBackupHeaderOffset()
