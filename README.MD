@@ -641,6 +641,64 @@ otherwise `GRANTED` is just what the call always says. The rest of
 `ProviderExposureTest` pins the two manifest properties, which are what a later
 edit would quietly undo.
 
+**The components nobody chose.** A component with an `<intent-filter>` and no
+`android:exported` is exported. Upstream never wrote the attribute on anything,
+so every answer was a default rather than a decision, and one of them was wrong.
+`CancelTaskActivity` cancels a file operation in progress; its filter declared
+`com.sovworks.eds.android.ACTION_CANCEL_TASK`, while the constant on the class
+is `com.sovworks.eds.android.CANCEL_TASK`, a different string. Nothing in the
+tree sent either one through a filter: `getCancelTaskIntent` names the class
+outright and the notification carries it as a `PendingIntent`, which resolves as
+this app. The filter therefore matched no intent the app sends, and its only
+remaining effect was to let anything on the device cancel a running file
+operation. It is gone, and the activity is `exported="false"`.
+
+The rest are now stated rather than inherited: `FileManagerActivity` and the
+widget config activity and the two widget receivers stay open, because LAUNCHER,
+VIEW, SEND, `APPWIDGET_CONFIGURE` and `APPWIDGET_UPDATE` all arrive from another
+uid; both services are shut. Leaving the widget receivers open also leaves
+`BROADCAST_LOCATION_CHANGED` reachable from outside, which `setPackage` on the
+sender does not close: `setPackage` confines what this app SENDS, not what a
+receiver ACCEPTS. A spoofed one only makes the widget redraw from state it reads
+itself, and the two filters cannot be split without splitting the receiver.
+
+`ManifestExportTest` reads the flags back off the installed package rather than
+off the manifest source, and that is not fastidiousness: the manifest that
+decides this is the merged one, and a library can put a component in it that
+appears nowhere in this repo. `androidx.profileinstaller.ProfileInstallReceiver`
+arrives `exported="true"` through a transitive dependency nothing here names.
+It is harmless, because it sits behind `android.permission.DUMP`, and that is
+the second thing the test had to learn: `exported` is only half the answer. An
+exported component behind a signature permission is unreachable; an exported
+component behind a NORMAL permission is wide open while the manifest reads as
+though something were guarding it. So each row pins the pair, and a separate arm
+asserts that every permission named on an exported component is one an ordinary
+app cannot be granted.
+
+Its list is exhaustive and a component missing from it is a failure, not a skip:
+a test that checked only the rows it listed would go green on a newly added
+exported activity, which is the entire case it exists for. All five arms have
+been run red. One manifest carrying three defects at once (`CancelTaskActivity`
+exported again, an `<activity-alias>` the list does not mention, and
+`MAIN_CONTENT` demoted to `protectionLevel="normal"`) turned four of them, each
+naming its own cause and none naming another's.
+
+The fifth is the emptiness control, and it earned its place. It cannot go red
+from a manifest edit, so it was proved by mutating the `PackageManager` call to
+pass no component flags. On that empty list two of the other four arms went
+GREEN: with nothing to enumerate, "no component escapes this list" and "no
+exported component hides behind a weak permission" are both vacuously true.
+That is the exact failure this repo treats as worse than no check at all, and it
+is two arms wide here.
+
+`BROADCAST_CLOSE_ALL` is a related non-finding worth writing down. It has a
+registered receiver and no sender anywhere in the tree, so it looks like an
+external integration point that the `RECEIVER_NOT_EXPORTED` sweep closed. It
+never was one: the receiver is registered in `onStart` and unregistered in
+`onStop`, so it only ever existed while the file manager was on screen, which is
+the one time closing containers from outside would be pointless. Nothing was
+removed. The constant and its receiver are left in place, unused.
+
 ## MILESTONES
 
 - **M0 build resurrection** - done
@@ -693,9 +751,19 @@ edit would quietly undo.
   thing the user's own lock button does. Not exported, the app never hears the real
   one and leaves containers open across a reboot. A denial of service that closes
   containers is not worth trading a missed close for. The same pass confined the
-  app's own broadcasts and shut the content provider: see "What the app told
+  app's own broadcasts, shut the content provider, and made every manifest
+  component's `android:exported` explicit, which caught a filter that had let any
+  app on the device cancel a running file operation: see "What the app told
   every other app on the device" above, which is the part of M2 that was a live
-  leak rather than a compliance chore
+  leak rather than a compliance chore. Outstanding within M2, all of it gated on
+  the SAF path landing first: `ACTION_OPEN_DOCUMENT` plus persisted URI
+  permissions, finishing `ContainersDocumentProvider`, dropping
+  `WRITE_EXTERNAL_STORAGE`, the `targetSdk 35` bump itself, `<queries>` (package
+  visibility, which only bites past 30), `POST_NOTIFICATIONS` (past 33) and
+  `foregroundServiceType` on `LocationsService` (past 34). That last one is
+  deliberately not guessed at now: `dataSync` carries a six-hour cap that a
+  mounted container can outlive, and `specialUse` does not, so it is a decision
+  to make against the bump rather than a value to fill in early
 - **M3 unlock the gated features** - done. Hidden volumes open and are now
   created too; VeraCrypt's passphrase cap raised from TrueCrypt's 64 to 128; the
   format, cipher and hash of a successful open remembered instead of being buried
@@ -763,6 +831,7 @@ the crypto can only be exercised on a real ABI.
 | `IntentFilterMatchTest` | the media and USB receiver filters can match the broadcasts they are registered for; a bare filter cannot; a scheme on the USB filter breaks it | `IntentFilter.match`, the same call the system makes when it decides who to deliver to |
 | `InternalBroadcastTest` | every broadcast that carries a container URI names this package, so it is not delivered device-wide | the intent's own `getPackage()`, against a plain intent as the control |
 | `ProviderExposureTest` | `MainContentProvider` declares a signature-level permission AND `grantUriPermissions`, which are the two manifest properties that decide who may read it | `PackageManager`, with `ContainersDocumentProvider`'s `MANAGE_DOCUMENTS` as the control. The refusal itself is measured across a uid boundary by `tools/provider-exposure-check.sh`, which this test cannot do |
+| `ManifestExportTest` | which components another app may start, read off the installed package rather than the manifest source, with the list exhaustive so a newly added exported component fails rather than passes unmentioned | `PackageManager`, plus an emptiness control, since every arm reads one call and a short answer would let all of them pass |
 | `OpenHintTest` | a hash hint replaces the search with one derivation; a successful open reports the format, cipher and hash it used; those survive the settings round-trip; a hidden open is distinguishable from an outer one | desktop VeraCrypt 1.26, and the container's own progress reporter |
 
 Every arm of `HardeningTest` has been run against a build with that specific

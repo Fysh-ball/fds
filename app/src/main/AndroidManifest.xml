@@ -43,8 +43,14 @@
         android:icon="@drawable/ic_launcher_eds"
         android:label="@string/eds"
         android:theme="@style/Theme.EDS">
+        <!--
+            LAUNCHER, VIEW and SEND: this one is the app's front door and stays open on
+            purpose. Stated rather than defaulted, so the next reader does not have to
+            work out whether the default was chosen or inherited.
+        -->
         <activity
             android:name=".filemanager.activities.FileManagerActivity"
+            android:exported="true"
             android:label="@string/eds">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -94,20 +100,30 @@
             android:name=".locations.activities.LocationSettingsActivity"
             android:windowSoftInputMode="adjustPan"
             android:label="@string/settings" />
-        <activity android:name=".activities.LocationShortcutWidgetConfigActivity">
+        <!-- APPWIDGET_CONFIGURE arrives from the launcher, another uid, so this stays open. -->
+        <activity
+            android:name=".activities.LocationShortcutWidgetConfigActivity"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
             </intent-filter>
         </activity>
+        <!--
+            The intent-filter that used to live here declared
+            com.sovworks.eds.android.ACTION_CANCEL_TASK. The constant on the class is
+            com.sovworks.eds.android.CANCEL_TASK, a different string, and nothing in the
+            tree ever sent either one through a filter: getCancelTaskIntent names the
+            class outright and the notification carries it as a PendingIntent, which
+            resolves as this app. The filter matched no intent this app sends and its
+            only remaining effect was to make an activity that cancels a running file
+            operation startable by anything on the device.
+        -->
         <activity
             android:name=".activities.CancelTaskActivity"
+            android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@style/Dialog"
-            android:label="@string/eds">
-            <intent-filter>
-                <action android:name="com.sovworks.eds.android.ACTION_CANCEL_TASK"/>
-            </intent-filter>
-        </activity>
+            android:label="@string/eds"/>
         <activity
             android:name=".filemanager.activities.ImageViewerActivity"
             android:label="@string/image_viewer"/>
@@ -129,9 +145,19 @@
             android:name=".settings.activities.OpeningOptionsActivity"
             android:label="@string/settings"
             android:windowSoftInputMode="adjustPan"/>
-        <service android:name=".service.FileOpsService"/>
-        <service android:name=".service.LocationsService"/>
+        <service android:name=".service.FileOpsService" android:exported="false"/>
+        <service android:name=".service.LocationsService" android:exported="false"/>
+        <!--
+            APPWIDGET_UPDATE comes from the system, so both widget receivers stay open.
+            That also leaves BROADCAST_LOCATION_CHANGED reachable from outside, which
+            setPackage on the sender does not close: setPackage confines what this app
+            SENDS, not what this receiver ACCEPTS. The cost is bounded, a spoofed
+            broadcast only makes the widget redraw from state it reads itself, and the
+            two filters cannot be split across an exported and an unexported receiver
+            without splitting the receiver.
+        -->
         <receiver android:name=".widgets.LocationShortcutWidget"
+                  android:exported="true"
                   android:label="@string/eds_shortcut">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
@@ -143,6 +169,7 @@
                        android:resource="@xml/widget_info"/>
         </receiver>
         <receiver android:name=".widgets.CloseAllContainersWidget"
+                  android:exported="true"
                   android:label="@string/close_all_containers">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
