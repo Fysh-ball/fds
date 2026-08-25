@@ -26,7 +26,12 @@ public class CancelTaskActivity extends Activity
 	
 	public static PendingIntent getCancelTaskPendingIntent(Context context,int taskId)
 	{
-		return PendingIntent.getActivity(context, taskId, getCancelTaskIntent(context, taskId), PendingIntent.FLAG_UPDATE_CURRENT);
+		// Immutable: nothing that receives one of this app's PendingIntents fills anything
+		// into it, and a mutable one hands whoever holds it the ability to rewrite the
+		// intent this app will then send as itself. API 31 makes the flag mandatory; the
+		// app targets 28 today, so adding it now is free and stops the targetSdk bump from
+		// turning into a crash at every one of these sites.
+		return PendingIntent.getActivity(context, taskId, getCancelTaskIntent(context, taskId), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 	}
 
 	

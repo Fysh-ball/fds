@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Bundle;
 import androidx.annotation.NonNull;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
+import androidx.core.content.ContextCompat;
 import android.view.KeyEvent;
 import android.view.MenuItem;
 import android.view.View;
@@ -328,10 +329,10 @@ public abstract class FileManagerActivityBase extends RxActivity implements Prev
                 panel.setVisibility(View.GONE);
         }
 	    LocalBroadcastManager.getInstance(getApplicationContext()).registerReceiver(_exitBroadcastReceiver, new IntentFilter(EdsApplication.BROADCAST_EXIT));
-        registerReceiver(_locationAddedOrRemovedReceiver, LocationsManager.getLocationAddedIntentFilter());
-        registerReceiver(_locationAddedOrRemovedReceiver, LocationsManager.getLocationRemovedIntentFilter());
-        registerReceiver(_locationChangedReceiver, new IntentFilter(LocationsManager.BROADCAST_LOCATION_CHANGED));
-        registerReceiver(_locationAddedOrRemovedReceiver, new IntentFilter(LocationsManager.BROADCAST_LOCATION_CHANGED));
+        ContextCompat.registerReceiver(this, _locationAddedOrRemovedReceiver, LocationsManager.getLocationAddedIntentFilter(), ContextCompat.RECEIVER_NOT_EXPORTED);
+        ContextCompat.registerReceiver(this, _locationAddedOrRemovedReceiver, LocationsManager.getLocationRemovedIntentFilter(), ContextCompat.RECEIVER_NOT_EXPORTED);
+        ContextCompat.registerReceiver(this, _locationChangedReceiver, new IntentFilter(LocationsManager.BROADCAST_LOCATION_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED);
+        ContextCompat.registerReceiver(this, _locationAddedOrRemovedReceiver, new IntentFilter(LocationsManager.BROADCAST_LOCATION_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED);
 
         _drawer.init(savedInstanceState);
         AppInitHelper.
@@ -504,9 +505,9 @@ public abstract class FileManagerActivityBase extends RxActivity implements Prev
         super.onStart();
         checkIfCurrentLocationIsStillOpen();
         getDrawerController().updateMenuItemViews();
-        registerReceiver(_updatePathReceiver, new IntentFilter(
-                FileOpsService.BROADCAST_FILE_OPERATION_COMPLETED));
-        registerReceiver(_closeAllReceiver, new IntentFilter(LocationsManager.BROADCAST_CLOSE_ALL));
+        ContextCompat.registerReceiver(this, _updatePathReceiver, new IntentFilter(
+                FileOpsService.BROADCAST_FILE_OPERATION_COMPLETED), ContextCompat.RECEIVER_NOT_EXPORTED);
+        ContextCompat.registerReceiver(this, _closeAllReceiver, new IntentFilter(LocationsManager.BROADCAST_CLOSE_ALL), ContextCompat.RECEIVER_NOT_EXPORTED);
         Logger.debug("FileManagerActivity has started");
     }
 

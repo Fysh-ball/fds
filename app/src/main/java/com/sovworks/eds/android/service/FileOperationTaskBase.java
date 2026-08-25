@@ -145,7 +145,7 @@ public abstract class FileOperationTaskBase extends	ServiceTaskWithNotificationB
 	
 	private void broadcastCompleted()
 	{
-		_context.sendBroadcast(new Intent(FileOpsService.BROADCAST_FILE_OPERATION_COMPLETED));
+		_context.sendBroadcast(com.sovworks.eds.locations.LocationsManager.makeInternalBroadcast(_context, FileOpsService.BROADCAST_FILE_OPERATION_COMPLETED));
 	}	
 	
 	protected FileOperationParam getParam()

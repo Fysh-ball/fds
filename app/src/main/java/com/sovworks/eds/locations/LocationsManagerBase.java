@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import androidx.core.content.ContextCompat;
 
 import com.sovworks.eds.android.Logger;
 import com.sovworks.eds.android.helpers.StorageOptions;
@@ -206,9 +207,25 @@ public abstract class LocationsManagerBase
 		return new IntentFilter(LocationsManager.BROADCAST_LOCATION_CREATED);
 	}
 
+	/**
+	 * An intent for a broadcast only this app has any business receiving.
+	 *
+	 * These carry PARAM_LOCATION_URI, which names the encrypted container file, and their
+	 * timing says when a container was opened or closed. Sent implicitly, as upstream sent
+	 * them, any installed app can register a receiver for the action string and read both
+	 * without holding a single permission. setPackage confines delivery to this app and
+	 * costs the in-app receivers nothing: they are all in this package already.
+	 */
+	public static Intent makeInternalBroadcast(Context context, String action)
+	{
+		Intent i = new Intent(action);
+		i.setPackage(context.getPackageName());
+		return i;
+	}
+
 	public static void broadcastLocationChanged(Context context,Location location)
 	{
-		Intent i = new Intent(BROADCAST_LOCATION_CHANGED);
+		Intent i = makeInternalBroadcast(context, BROADCAST_LOCATION_CHANGED);
 		//i.setData(location.getLocationUri());
 		i.putExtra(PARAM_LOCATION_URI, location.getLocationUri());
 		context.sendBroadcast(i);
@@ -216,7 +233,7 @@ public abstract class LocationsManagerBase
 
 	public static void broadcastLocationAdded(Context context,Location location)
 	{
-		Intent i = new Intent(BROADCAST_LOCATION_CREATED);
+		Intent i = makeInternalBroadcast(context, BROADCAST_LOCATION_CREATED);
 		//i.setData(location.getLocationUri());
 		if(location!=null)
 			i.putExtra(PARAM_LOCATION_URI, location.getLocationUri());
@@ -225,7 +242,7 @@ public abstract class LocationsManagerBase
 
 	public static void broadcastLocationRemoved(Context context,Location location)
 	{
-		Intent i = new Intent(BROADCAST_LOCATION_REMOVED);
+		Intent i = makeInternalBroadcast(context, BROADCAST_LOCATION_REMOVED);
 		//i.setData(location.getLocationUri());
 		if(location!=null)
 			i.putExtra(PARAM_LOCATION_URI, location.getLocationUri());
@@ -235,7 +252,7 @@ public abstract class LocationsManagerBase
 	@SuppressWarnings("WeakerAccess")
 	public static void broadcastAllContainersClosed(Context context)
 	{
-		context.sendBroadcast(new Intent(BROADCAST_ALL_CONTAINERS_CLOSED));
+		context.sendBroadcast(makeInternalBroadcast(context, BROADCAST_ALL_CONTAINERS_CLOSED));
 	}
 
 	public static ArrayList<String> makeUriStrings(Iterable<? extends Location> locations)
@@ -269,12 +286,44 @@ public abstract class LocationsManagerBase
 		// registered" reachable, and close() then throws on the unregister before it can
 		// close a single container.
 		MediaMountedReceiver r = new MediaMountedReceiver(this);
-		_context.registerReceiver(r, new IntentFilter(Intent.ACTION_MEDIA_MOUNTED));
+		// The three media broadcasts carry a file:// URI naming the volume, and an
+		// IntentFilter with no data spec matches only intents that have no data at all. The
+		// filters here were registered without one, so none of them could ever fire: the
+		// app was never told a card was mounted, unmounted or pulled, and the symptom is
+		// nothing happening, which is also what a working filter looks like when no card
+		// moves. IntentFilterMatchTest asks the matcher itself, since these are protected
+		// broadcasts that only the system may send.
+		// Built by the same two methods the test asks about. Building a second copy here
+		// would leave the test pinning the copy while the registration drifted, and the
+		// drift is invisible: a filter that matches nothing looks exactly like a card that
+		// never moved.
+		// ACTION_MEDIA_* comes from the system, so these two stay exported.
+		ContextCompat.registerReceiver(_context, r, makeMediaFilter(), ContextCompat.RECEIVER_EXPORTED);
 		_mediaChangedReceiver = r;
-		_context.registerReceiver(r, new IntentFilter(Intent.ACTION_MEDIA_UNMOUNTED));
-		_context.registerReceiver(r, new IntentFilter(Intent.ACTION_MEDIA_REMOVED));
-		_context.registerReceiver(r, new IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED));
-		_context.registerReceiver(r, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
+		ContextCompat.registerReceiver(_context, r, makeUsbFilter(), ContextCompat.RECEIVER_EXPORTED);
+	}
+
+	/** The media filter this class registers, so a test can ask it what it matches. */
+	public static IntentFilter makeMediaFilter()
+	{
+		IntentFilter f = new IntentFilter();
+		f.addAction(Intent.ACTION_MEDIA_MOUNTED);
+		f.addAction(Intent.ACTION_MEDIA_UNMOUNTED);
+		f.addAction(Intent.ACTION_MEDIA_REMOVED);
+		f.addDataScheme(ContentResolver.SCHEME_FILE);
+		return f;
+	}
+
+	/**
+	 * The USB filter this class registers. The USB pair carries no data, so this filter must
+	 * NOT have a scheme: adding one would break these the way its absence broke the media ones.
+	 */
+	public static IntentFilter makeUsbFilter()
+	{
+		IntentFilter f = new IntentFilter();
+		f.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+		f.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+		return f;
 	}
 
 	public void close()

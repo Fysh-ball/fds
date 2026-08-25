@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.os.SystemClock;
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 
 import com.sovworks.eds.android.EdsApplicationBase;
 import com.sovworks.eds.android.Logger;
@@ -97,6 +98,17 @@ public class LocationsServiceBase extends Service
 		}
 	}
 
+	/**
+	 * The alarm that closes an idle container. It carries the container's URI, so it is
+	 * confined to this app: see LocationsManager.makeInternalBroadcast.
+	 */
+	public static Intent makeCheckInactiveLocationIntent(Context context, EDSLocation loc)
+	{
+		Intent i = LocationsManager.makeInternalBroadcast(context, ACTION_CHECK_INACTIVE_LOCATION);
+		i.putExtra(LocationsManager.PARAM_LOCATION_URI, loc.getLocationUri());
+		return i;
+	}
+
 	public static void registerInactiveContainerCheck(Context context, EDSLocation loc)
 	{
 
@@ -104,13 +116,12 @@ public class LocationsServiceBase extends Service
         if(triggerTime == 0)
             return;
         triggerTime += SystemClock.elapsedRealtime();
-        Intent i = new Intent(ACTION_CHECK_INACTIVE_LOCATION);
-        i.putExtra(LocationsManager.PARAM_LOCATION_URI, loc.getLocationUri());
+        Intent i = makeCheckInactiveLocationIntent(context, loc);
         PendingIntent pi = PendingIntent.getBroadcast(
                 context,
                 loc.getId().hashCode(),
                 i,
-                PendingIntent.FLAG_ONE_SHOT
+                PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE
         );
 		LocationsService.setCheckTimer(context, pi, triggerTime);
 	}
@@ -157,10 +168,11 @@ public class LocationsServiceBase extends Service
                     _locationsManager.closeAllLocations(true, false);
                 }
             };
-            registerReceiver(_shutdownReceiver, new IntentFilter(Intent.ACTION_SHUTDOWN));
-			registerReceiver(_shutdownReceiver, new IntentFilter("android.intent.action.QUICKBOOT_POWEROFF"));
+            // Sent by the system, so this one has to stay exported.
+            ContextCompat.registerReceiver(this, _shutdownReceiver, new IntentFilter(Intent.ACTION_SHUTDOWN), ContextCompat.RECEIVER_EXPORTED);
+			ContextCompat.registerReceiver(this, _shutdownReceiver, new IntentFilter("android.intent.action.QUICKBOOT_POWEROFF"), ContextCompat.RECEIVER_EXPORTED);
 			InactivityCheckReceiver icr = new InactivityCheckReceiver();
-			registerReceiver(icr, new IntentFilter(ACTION_CHECK_INACTIVE_LOCATION));
+			ContextCompat.registerReceiver(this, icr, new IntentFilter(ACTION_CHECK_INACTIVE_LOCATION), ContextCompat.RECEIVER_NOT_EXPORTED);
 			// Assigned only after the register returns. A field set before the call means
 			// "non-null but never registered" is reachable, and onDestroy then throws
 			// IllegalArgumentException on the unregister. See onDestroy for why that
@@ -195,7 +207,7 @@ public class LocationsServiceBase extends Service
 			// broadcast: marking it NOT_EXPORTED compiles and ships and then the receiver
 			// is never called, which disables the screen-off lock without any error at
 			// all. README's M2 entry has the split.
-			registerReceiver(sor, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+			ContextCompat.registerReceiver(this, sor, new IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_EXPORTED);
 			_screenOffReceiver = sor;
         }
         catch (Exception e)
@@ -408,7 +420,7 @@ public class LocationsServiceBase extends Service
                 .setContentTitle(getString(R.string.eds_service_is_running))
                 .setSmallIcon(Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP ? R.drawable.ic_notification_new : R.drawable.ic_notification)
                 .setContentText("")
-                .setContentIntent(PendingIntent.getActivity(this, 0, i, 0))
+                .setContentIntent(PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE))
                 .setOngoing(true)
 				.addAction(
 						R.drawable.ic_action_cancel,
@@ -417,7 +429,7 @@ public class LocationsServiceBase extends Service
 								this,
 								0,
 								new Intent(this, CloseLocationsActivity.class),
-								PendingIntent.FLAG_UPDATE_CURRENT
+								PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
 						)
 				);
         Notification n = builder.build();

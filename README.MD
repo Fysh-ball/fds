@@ -567,6 +567,80 @@ wipe that wrote nothing.
 Mirror deletion in `LocationsServiceBase.deleteMirror()` now goes through the
 wipe instead of unlinking.
 
+### What the app told every other app on the device
+
+Three separate leaks, all of them in what the app published rather than in what
+it stored, and none of them visible from inside the app: an app cannot watch
+itself being overheard.
+
+**The broadcasts.** `LocationsManagerBase` announced every location change with
+`context.sendBroadcast(new Intent(ACTION))` and no package on the intent, which
+is a system-wide implicit broadcast. Four actions carried
+`PARAM_LOCATION_URI`, which names the encrypted container file, and their timing
+says exactly when a container was opened and when it was closed. Any installed
+app could register a receiver for `com.sovworks.eds.android.BROADCAST_LOCATION_CHANGED`
+and read both, holding no permission. The two `FILE_OPERATION_COMPLETED` senders
+were the same shape. All six now go through `LocationsManager.makeInternalBroadcast`,
+which calls `setPackage(getPackageName())`. That costs the in-app receivers
+nothing, including the two manifest-declared widget receivers, because they are
+in this package already.
+
+**The receiver filters.** The three `ACTION_MEDIA_*` filters were registered with
+no data spec, and an `IntentFilter` with no data spec matches only intents that
+carry no data. The media broadcasts all carry a `file://` URI naming the volume,
+so not one of those filters could ever fire: the app was never told a card had
+been mounted, unmounted or pulled, and went on holding containers open on storage
+that was gone. The symptom is nothing happening, which is also what a working
+filter looks like when no card moves, which is why it survived. It is now one
+filter with a `file` scheme, and a SEPARATE dataless filter for the two USB
+actions, which carry no data and which a scheme would break in the mirror image
+of the original bug. `IntentFilterMatchTest` asks `IntentFilter.match` directly,
+because these are protected broadcasts a test cannot send, and it carries both
+known-bad arms: a bare filter answering `NO_MATCH_DATA`, and a scheme on the USB
+filter refusing a dataless intent.
+
+**The content provider.** `MainContentProvider` was `android:exported="true"`
+with no permission of any kind. Its `openFile` takes the second segment of the
+URI, base64-decodes it into a whole location URI and hands it to
+`LocationsManager.getLocation`, which accepts a bare path when the URI has no
+scheme. There is no `checkCallingPermission`, no `getCallingPackage` and no
+`Binder.getCallingUid` anywhere in its 780 lines. That is a read primitive
+running as this app, callable by any installed app with none of its own
+permissions, and while a container is mounted it reaches decrypted plaintext.
+
+It now carries a signature-level `site.fysh.fds.permission.MAIN_CONTENT` and
+`android:grantUriPermissions="true"`. The second half is not tidiness. The only
+`<grant-uri-permission>` was `path="selection"`, so the `/content/<base64>` URIs
+that `ActionSendTask`, `FileOpsServiceBase` and the about dialog's send-log hand
+to other apps with `FLAG_GRANT_READ_URI_PERMISSION` were never grantable at all:
+they worked because the provider was open to everyone. Adding the permission
+without widening the grant would have shut share, open-with and send-log with
+nothing to show for it.
+
+The refusal cannot be tested from inside the app. Instrumentation runs in the
+app's own uid, so it would pass whether the provider were open or shut.
+`tools/provider-exposure-check.sh` calls in as `adb shell`, uid 2000, a genuinely
+different principal: it writes a canary into app-private storage through
+`run-as`, proves the shell user cannot read that file directly, and then asks the
+provider for it. Against the unfixed build the canary came back. Against the
+fixed one the same call is refused, which is what makes the refusal a
+measurement rather than an absence.
+
+The grant is a separate question and it needed a separate instrument, which cost
+one wrong answer first. `adb shell content read` was the obvious way to check
+that a granted caller still gets through, and it cannot do it: `content`
+acquires the provider through `getContentProviderExternal`, which enforces the
+provider-level permission before it looks at any URI grant, so no grant could
+ever satisfy it. It reported the fixed provider as broken. What that instrument
+sees is the provider permission, never a grant, and the two halves are not
+symmetric even though they look it. So the grant is asked from the side that
+issues it, in `ProviderExposureTest.aGrantedUriBecomesReadableByTheGrantee`: the
+app grants one URI to `com.android.shell` and then asks the system whether that
+uid may now read it, with an ungranted control on the line before, since
+otherwise `GRANTED` is just what the call always says. The rest of
+`ProviderExposureTest` pins the two manifest properties, which are what a later
+edit would quietly undo.
+
 ## MILESTONES
 
 - **M0 build resurrection** - done
@@ -592,18 +666,36 @@ wipe instead of unlinking.
   run the test at all unless the byte count on the device matches the byte count
   on disk. Raising `targetSdk` past 33 also makes the `RECEIVER_EXPORTED` / `RECEIVER_NOT_EXPORTED`
   flag mandatory on every runtime `registerReceiver`, and an unflagged one throws
-  on first start on Android 14 rather than at build time. Counted: nineteen
-  `registerReceiver` calls across `LocationsServiceBase`, `LocationsManagerBase`,
-  `FileManagerActivityBase` and `LocationListBaseFragment`, of which one is
-  `LocalBroadcastManager` and takes no flag at all, leaving eighteen. Those
-  eighteen are NOT one job. Seven listen only to protected system broadcasts
-  (`ACTION_SHUTDOWN`, `ACTION_SCREEN_OFF`, the three `ACTION_MEDIA_*` and the two
-  `ACTION_USB_DEVICE_*`) and must stay reachable from outside the app; flagging
-  those `RECEIVER_NOT_EXPORTED` compiles, ships, and silently stops the app ever
-  being told the screen went off, which is one of the two automatic locks. The
-  other eleven carry the app's own actions plus `QUICKBOOT_POWEROFF`, which is an
-  OEM broadcast and not protected, and those are the ones that want
-  `RECEIVER_NOT_EXPORTED`
+  on first start on Android 14 rather than at build time. Done, ahead of the bump,
+  because the flag is accepted at every API level this app supports and adding it
+  later means adding it under a crash. The count moved while the work was done, so
+  both numbers are here. At the commit that first described this there were
+  nineteen `registerReceiver` calls across `LocationsServiceBase`,
+  `LocationsManagerBase`, `FileManagerActivityBase` and `LocationListBaseFragment`,
+  one of them `LocalBroadcastManager`, which takes no flag at all. Merging the five
+  separate `LocationsManagerBase` registrations into one media filter and one USB
+  filter (see below: none of the media ones could ever match) brings it to fifteen,
+  or fourteen that take a flag.
+
+  Those fourteen are NOT one job. Five listen only to broadcasts the system sends
+  (`ACTION_SHUTDOWN`, `ACTION_SCREEN_OFF`, the merged `ACTION_MEDIA_*` filter and
+  the merged `ACTION_USB_DEVICE_*` one) and must stay reachable from outside the
+  app; flagging those `RECEIVER_NOT_EXPORTED` compiles, ships, and silently stops
+  the app ever being told the screen went off, which is one of the two automatic
+  locks. The other nine carry the app's own actions and are
+  `RECEIVER_NOT_EXPORTED`.
+
+  `QUICKBOOT_POWEROFF` is the one that changed side. It is an OEM broadcast and is
+  not a protected one, so an earlier reading of this put it with the app's own
+  actions: any app can forge it. It is nonetheless registered `RECEIVER_EXPORTED`,
+  because the two failure directions are not symmetric. Exported, a hostile app can
+  forge it and force every container shut, which is the safe direction and the same
+  thing the user's own lock button does. Not exported, the app never hears the real
+  one and leaves containers open across a reboot. A denial of service that closes
+  containers is not worth trading a missed close for. The same pass confined the
+  app's own broadcasts and shut the content provider: see "What the app told
+  every other app on the device" above, which is the part of M2 that was a live
+  leak rather than a compliance chore
 - **M3 unlock the gated features** - done. Hidden volumes open and are now
   created too; VeraCrypt's passphrase cap raised from TrueCrypt's 64 to 128; the
   format, cipher and hash of a successful open remembered instead of being buried
@@ -642,6 +734,7 @@ wipe instead of unlinking.
     tools/run-fixture-tests.sh   # optional argument: Class or Class#method
     tools/shared-storage-check.sh # the shared-storage probe on its own
     tools/hidden-create-crosscheck.sh # creates a hidden volume, then asks cryptsetup
+    tools/provider-exposure-check.sh   # calls the content provider in as uid 2000
 
 The suite is instrumented rather than JVM unit tests, and that is not a
 preference: every cipher and hash here is a JNI call with no Java fallback, so
@@ -667,6 +760,9 @@ the crypto can only be exercised on a real ABI.
 | `HiddenCreateTest` | a container created with a hidden volume opens with both passphrases, each reaching its own filesystem; the geometry matches what real VeraCrypt produces; only the hidden header declares a hidden size; and a hidden volume with no credentials of its own, or one too big for the container, is refused before anything is written | `HiddenGeometryTest`'s measurements, and `cryptsetup` via `tools/hidden-create-crosscheck.sh` |
 | `HiddenVolumeArgsTest` | the string keys between the wizard's Bundle and the formatter, in both directions, plus the two size rules agreeing to the sector | the layout's own `checkGeometry`, and a known-bad constant |
 | `ContainerFormatterParcelTest` | `writeToParcel` and the Parcel constructor agree about every field, and a filesystem name that resolves to nothing is refused rather than defaulted | the round trip itself, which failed on every arm before the class-loader fix |
+| `IntentFilterMatchTest` | the media and USB receiver filters can match the broadcasts they are registered for; a bare filter cannot; a scheme on the USB filter breaks it | `IntentFilter.match`, the same call the system makes when it decides who to deliver to |
+| `InternalBroadcastTest` | every broadcast that carries a container URI names this package, so it is not delivered device-wide | the intent's own `getPackage()`, against a plain intent as the control |
+| `ProviderExposureTest` | `MainContentProvider` declares a signature-level permission AND `grantUriPermissions`, which are the two manifest properties that decide who may read it | `PackageManager`, with `ContainersDocumentProvider`'s `MANAGE_DOCUMENTS` as the control. The refusal itself is measured across a uid boundary by `tools/provider-exposure-check.sh`, which this test cannot do |
 | `OpenHintTest` | a hash hint replaces the search with one derivation; a successful open reports the format, cipher and hash it used; those survive the settings round-trip; a hidden open is distinguishable from an outer one | desktop VeraCrypt 1.26, and the container's own progress reporter |
 
 Every arm of `HardeningTest` has been run against a build with that specific

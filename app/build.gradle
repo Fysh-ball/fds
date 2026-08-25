@@ -93,6 +93,15 @@ android {
         }
     }
 
+    // -g grants the runtime permissions the manifest declares at install time.
+    // Without it `connectedDebugAndroidTest` reinstalls the app, drops the
+    // READ_EXTERNAL_STORAGE grant that tools/shared-storage-check.sh sets by hand, and
+    // SharedStorageOpenTest then fails for a harness reason that looks exactly like the
+    // scoped-storage regression it exists to catch.
+    installation {
+        installOptions '-g'
+    }
+
     buildTypes {
         debug {
             signingConfig signingConfigs.debug

@@ -9,6 +9,22 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <!--
+        MainContentProvider.openFile takes the second segment of its URI, base64-decodes it
+        into a whole location URI and opens it as this app. Upstream declared the provider
+        exported with no permission at all, which made that a read primitive any installed
+        app could call with none of its own: while a container is mounted it reaches
+        decrypted plaintext. tools/provider-exposure-check.sh measures it from `adb shell`,
+        a different uid, because a test inside this app's uid cannot.
+
+        Signature level, so nothing outside this signing key can hold it. It is never
+        requested: no app is meant to have blanket access, including this one, which reaches
+        its own provider as itself.
+    -->
+    <permission
+        android:name="site.fysh.fds.permission.MAIN_CONTENT"
+        android:protectionLevel="signature"/>
+
+    <!--
         allowBackup is false and stays false. Upstream had it true with a backup scheme that
         included res/xml/backupscheme.xml's "com.sovworks.eds.PREFERENCES", which is where the
         container list, the last-opened paths and the per-container settings live. On a device
@@ -142,13 +158,22 @@
                        android:resource="@xml/close_all_containers_widget_info"/>
         </receiver>
 
+        <!--
+            grantUriPermissions is true on the PROVIDER, not on one path, and that is
+            load-bearing rather than tidy. The only grant-uri-permission here was
+            path="selection", so the /content/<base64> URIs that ActionSendTask,
+            FileOpsServiceBase and the about-dialog's send-log hand to other apps with
+            FLAG_GRANT_READ_URI_PERMISSION were never grantable. They worked because the
+            provider was open to everyone. Adding the permission without widening the grant
+            would have shut share, open-with and send-log with no error to show for it.
+        -->
         <provider
             android:name=".providers.MainContentProvider"
             android:authorities="com.sovworks.eds.android.providers.main.lite"
             android:exported="true"
-            tools:ignore="ExportedContentProvider">
-            <grant-uri-permission android:path="selection" />
-        </provider>
+            android:permission="site.fysh.fds.permission.MAIN_CONTENT"
+            android:grantUriPermissions="true"
+            tools:ignore="ExportedContentProvider"/>
         <provider
             android:name=".providers.ContainersDocumentProvider"
             android:authorities="com.sovworks.eds.android.providers.documents.lite"
