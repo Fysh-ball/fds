@@ -548,7 +548,11 @@ public class FileListDataFragment extends RxFragment
 
         HistoryItem(Parcel p)
         {
-            locationUri = p.readParcelable(ClassLoader.getSystemClassLoader());
+            // Uri is a framework class so the system loader does resolve it, but an app
+            // class loader resolves both and this is the idiom that does not break the day
+            // the parcelled type stops being a framework one. EDSLocationFormatterBase had
+            // the same line with an app class on the other end, and it threw.
+            locationUri = p.readParcelable(android.net.Uri.class.getClassLoader());
             scrollPosition = p.readInt();
             locationId = p.readString();
         }

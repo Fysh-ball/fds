@@ -32,7 +32,11 @@ public abstract class EDSLocationFormatterBase
 	protected EDSLocationFormatterBase(Parcel in)
 	{
 		_disableDefaultSettings = in.readByte() != 0;
-		_password = in.readParcelable(ClassLoader.getSystemClassLoader());
+		// The app's class loader, not the system one. On Android getSystemClassLoader()
+		// resolves framework classes only, so unmarshalling a SecureBuffer through it throws
+		// BadParcelableException: ClassNotFoundException. Measured, not reasoned: the parcel
+		// round-trip test failed here on every arm before this line changed.
+		_password = in.readParcelable(SecureBuffer.class.getClassLoader());
 	}
 
 	public void writeToParcel(Parcel dest, int flags)

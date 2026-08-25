@@ -78,7 +78,10 @@ public class EncFsFormatter extends EDSLocationFormatter
 			_config.setDataCodecInfo((DataCodecInfo) findInfoByName(_config, FS.getSupportedDataCodecs(), _dataCodecName));
 		if(_nameCodecName != null)
 			_config.setNameCodecInfo((NameCodecInfo) findInfoByName(_config, FS.getSupportedNameCodecs(), _nameCodecName));
-		byte[] pd = _password == null ? new byte[0] : _password.getDataArray();
+		byte[] pd = _password == null ? null : _password.getDataArray();
+		// null, not an empty array, for a buffer that was never allocated or is closed.
+		if(pd == null)
+			pd = new byte[0];
 		try
 		{
 			return new EncFsLocation(

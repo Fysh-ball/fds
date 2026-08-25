@@ -69,11 +69,45 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 		s = in.readString();
 		if(s!=null)
 			setHashFunc(s);
-		// The wizard runs across process boundaries: the fragment that collects the keyfiles
-		// is not the one that formats. A field that is not parcelled here silently arrives
-		// null on the other side, which for keyfiles means a container created without them
-		// and no error anywhere.
+		// Nothing restores a formatter from a Parcel today: this hierarchy declares
+		// Parcelable but ships no CREATOR, and CreateContainerTaskFragmentBase builds a
+		// fresh ContainerFormatter and configures it from the task's arguments instead. The
+		// two halves are kept symmetric anyway, because a writeToParcel that quietly drops
+		// fields is a landmine for whoever adds that CREATOR: a field missing here arrives
+		// as its default with no error anywhere, and for a hidden volume that means a
+		// container created without one.
 		_keyfiles = in.createStringArray();
+		_fileSystemType = readFileSystemInfo(in, _fileSystemType);
+		_hiddenVolumeSize = in.readLong();
+		_hiddenPassword = in.readParcelable(SecureBuffer.class.getClassLoader());
+		_hiddenKeyfiles = in.createStringArray();
+		_hiddenFileSystemType = readFileSystemInfo(in, _hiddenFileSystemType);
+	}
+
+	/**
+	 * FileSystemInfo declares Parcelable but ships no CREATOR, so readParcelable on one
+	 * throws. By name through the supported list instead.
+	 *
+	 * An unresolvable name is not defaulted away: the wizard only offers exFAT when its
+	 * module is installed, so a name that does not resolve means the two sides disagree
+	 * about what is installed, and quietly making a FAT container instead hands the user a
+	 * different container than the one they asked for.
+	 */
+	private static FileSystemInfo readFileSystemInfo(Parcel in, FileSystemInfo fallback)
+	{
+		String name = in.readString();
+		if(name == null)
+			return fallback;
+		for(FileSystemInfo fs: FileSystemInfo.getSupportedFileSystems())
+			if(name.equals(fs.getFileSystemName()))
+				return fs;
+		throw new IllegalStateException("the filesystem this container was to be formatted "
+				+ "with, " + name + ", is not supported on this side of the parcel");
+	}
+
+	private static void writeFileSystemInfo(Parcel dest, FileSystemInfo fs)
+	{
+		dest.writeString(fs == null ? null : fs.getFileSystemName());
 	}
 
 	@Override
@@ -95,6 +129,11 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 		}
 		dest.writeString(_hashFunc != null ? _hashFunc.getAlgorithm() : null);
 		dest.writeStringArray(_keyfiles);
+		writeFileSystemInfo(dest, _fileSystemType);
+		dest.writeLong(_hiddenVolumeSize);
+		dest.writeParcelable(_hiddenPassword, 0);
+		dest.writeStringArray(_hiddenKeyfiles);
+		writeFileSystemInfo(dest, _hiddenFileSystemType);
 	}
 
 	protected ContainerFormatterBase()
@@ -150,10 +189,10 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 	protected ContainerFormatInfo _containerFormat;
 	private String[] _keyfiles;
 	/** Zero means "no hidden volume", which is what every existing caller gets. */
-	private long _hiddenVolumeSize;
-	private SecureBuffer _hiddenPassword;
-	private String[] _hiddenKeyfiles;
-	private FileSystemInfo _hiddenFileSystemType = new FATInfo();
+	protected long _hiddenVolumeSize;
+	protected SecureBuffer _hiddenPassword;
+	protected String[] _hiddenKeyfiles;
+	protected FileSystemInfo _hiddenFileSystemType = new FATInfo();
 	protected FileSystemInfo _fileSystemType = new FATInfo();
 	protected FileEncryptionEngine _encryptionEngine;
 	protected MessageDigest _hashFunc;
@@ -306,7 +345,11 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 	 */
 	protected void setVolumeLayoutPassword(VolumeLayout layout) throws IOException
 	{
-		byte[] pass = _password != null ? _password.getDataArray() : new byte[0];
+		byte[] pass = _password != null ? _password.getDataArray() : null;
+		// getDataArray returns null for a buffer that was never allocated or has been
+		// closed. Reading .length off that is an NPE where an empty password is meant.
+		if(pass == null)
+			pass = new byte[0];
 		try
 		{
 			byte[] mixed = Keyfiles.applyPaths(pass, _keyfiles);
@@ -496,7 +539,9 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 	protected void setHiddenVolumeLayoutPassword(VolumeLayout layout) throws IOException
 	{
 		requireHiddenVolumeCredentials();
-		byte[] pass = _hiddenPassword != null ? _hiddenPassword.getDataArray() : new byte[0];
+		byte[] pass = _hiddenPassword != null ? _hiddenPassword.getDataArray() : null;
+		if(pass == null)
+			pass = new byte[0];
 		try
 		{
 			byte[] mixed = Keyfiles.applyPaths(pass, _hiddenKeyfiles);
