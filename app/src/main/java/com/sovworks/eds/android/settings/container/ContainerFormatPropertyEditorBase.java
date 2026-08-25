@@ -132,6 +132,12 @@ public abstract class ContainerFormatPropertyEditorBase extends ChoiceDialogProp
         pm.setPropertyState(R.string.hash_algorithm, enable);
         pm.setPropertyState(R.string.fill_free_space_with_random_data, enable);
         pm.setPropertyState(R.string.file_system_type, enable);
+        // LUKS and EncFs have no hidden volume, so the fields are not offered there. Showing
+        // them would promise a feature whose settings the formatter would drop in silence.
+        boolean hidden = enable && cfi.hasHiddenContainerSupport();
+        pm.setPropertyState(R.string.hidden_volume_size, hidden);
+        pm.setPropertyState(R.string.hidden_volume_password, hidden);
+        pm.setPropertyState(R.string.hidden_volume_keyfiles, hidden && cfi.hasKeyfilesSupport());
     }
 
     private void updateEncFsProperties(boolean enable)

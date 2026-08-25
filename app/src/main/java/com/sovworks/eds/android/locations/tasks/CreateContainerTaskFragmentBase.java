@@ -31,6 +31,20 @@ public abstract class CreateContainerTaskFragmentBase extends CreateEDSLocationT
     public static final String ARG_SIZE = "com.sovworks.eds.android.SIZE";
     public static final String ARG_FILL_FREE_SPACE = "com.sovworks.eds.android.FILL_FREE_SPACE";
     public static final String ARG_FILE_SYSTEM_TYPE = "com.sovworks.eds.android.FILE_SYSTEM_TYPE";
+    public static final String ARG_HIDDEN_SIZE = "com.sovworks.eds.android.HIDDEN_SIZE";
+    public static final String ARG_HIDDEN_PASSWORD = "com.sovworks.eds.android.HIDDEN_PASSWORD";
+    public static final String ARG_HIDDEN_KEYFILES = "com.sovworks.eds.android.HIDDEN_KEYFILES";
+
+    /**
+     * Bytes a hidden volume can never have: 128 KiB of front headers plus the 256 KiB
+     * reserved region it has to stop short of.
+     *
+     * Six 64 KiB slots, not four. Four is the number of header slots in the container, and it
+     * is the wrong number here: the hidden data area ends 256 KiB before the end of the file
+     * AND cannot start before the outer volume's own header region at 128 KiB. Whole
+     * megabytes hide the difference, which is exactly why it is written down.
+     */
+    public static final long CONTAINER_HEADER_OVERHEAD = 6L * 64L * 1024L;
 
     @Override
     protected EDSLocationFormatter createFormatter()
@@ -59,6 +73,42 @@ public abstract class CreateContainerTaskFragmentBase extends CreateEDSLocationT
         if (hashAlgName != null)
             cf.setHashFunc(hashAlgName);
         cf.enableFreeSpaceRand(args.getBoolean(ARG_FILL_FREE_SPACE));
+        applyHiddenVolumeArgs(args, cf);
+    }
+
+    /**
+     * The hidden volume half of the settings, separated so it can be tested against a Bundle
+     * without a fragment, an activity or a device.
+     *
+     * Every field here is silent when it goes missing: a hidden size that does not arrive
+     * makes a container with no hidden volume, and nothing reports it. The user finds out
+     * when the hidden passphrase opens nothing, which is also what a wrong passphrase looks
+     * like.
+     */
+    public static void applyHiddenVolumeArgs(Bundle args, ContainerFormatterBase cf)
+    {
+        int hiddenSizeMb = args.getInt(ARG_HIDDEN_SIZE, 0);
+        if(hiddenSizeMb <= 0)
+            return;
+        cf.setHiddenVolumeSize(hiddenSizeMb * 1024L * 1024L);
+        cf.setHiddenVolumePassword((SecureBuffer) args.getParcelable(ARG_HIDDEN_PASSWORD));
+        cf.setHiddenVolumeKeyfiles(args.getStringArray(ARG_HIDDEN_KEYFILES));
+    }
+
+    /**
+     * Whether a hidden volume of {@code hiddenSizeMb} fits in a container of
+     * {@code containerSizeMb}, with the headers both volumes need.
+     *
+     * The wizard asks this before the file is created. HiddenLayout.checkGeometry asks the
+     * same question again in bytes at format time, because it is the last thing standing
+     * between a bad size and a container whose hidden data area sits on top of the outer
+     * volume's backup header.
+     */
+    public static boolean hiddenVolumeFits(int containerSizeMb, int hiddenSizeMb)
+    {
+        long container = containerSizeMb * 1024L * 1024L;
+        long hidden = hiddenSizeMb * 1024L * 1024L;
+        return hidden > 0 && hidden <= container - CONTAINER_HEADER_OVERHEAD;
     }
 
     @Override
@@ -72,6 +122,21 @@ public abstract class CreateContainerTaskFragmentBase extends CreateEDSLocationT
         if (args.getInt(ARG_SIZE) < 1)
             throw new UserException(getActivity(),
                     R.string.err_container_size_is_too_small);
+
+        int hiddenSizeMb = args.getInt(ARG_HIDDEN_SIZE, 0);
+        if (hiddenSizeMb > 0)
+        {
+            // Before the container file is touched. The formatter refuses too, but by then
+            // the outer volume is written and the user has a container they did not ask for.
+            if (!hiddenVolumeFits(args.getInt(ARG_SIZE), hiddenSizeMb))
+                throw new UserException(getActivity(), R.string.err_hidden_volume_is_too_big);
+            SecureBuffer hiddenPass = args.getParcelable(ARG_HIDDEN_PASSWORD);
+            String[] hiddenKeyfiles = args.getStringArray(ARG_HIDDEN_KEYFILES);
+            if ((hiddenPass == null || hiddenPass.length() == 0)
+                    && (hiddenKeyfiles == null || hiddenKeyfiles.length == 0))
+                throw new UserException(getActivity(),
+                        R.string.err_hidden_volume_needs_password);
+        }
 
         if (!getArguments().getBoolean(ARG_OVERWRITE, false))
         {

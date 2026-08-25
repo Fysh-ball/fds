@@ -32,11 +32,23 @@ public class KeyfilesPropertyEditor extends PathPropertyEditor
 {
     public KeyfilesPropertyEditor(PropertiesHostWithStateBundle hostFragment)
     {
-        super(hostFragment,
-                R.string.keyfiles,
-                R.string.keyfiles_descr,
-                ((Fragment) hostFragment).getTag());
+        this(hostFragment, R.string.keyfiles, R.string.keyfiles_descr, Openable.PARAM_KEYFILES);
     }
+
+    /**
+     * The same picker against a different key in the state bundle.
+     *
+     * A hidden volume needs keyfiles of its own, for the reason it needs a passphrase of its
+     * own: anything it shares with the outer volume is something the outer credentials open.
+     */
+    protected KeyfilesPropertyEditor(PropertiesHostWithStateBundle hostFragment,
+            int titleResId, int descResId, String stateKey)
+    {
+        super(hostFragment, titleResId, descResId, ((Fragment) hostFragment).getTag());
+        _stateKey = stateKey;
+    }
+
+    private final String _stateKey;
 
     @Override
     public PropertiesHostWithStateBundle getHost()
@@ -47,14 +59,14 @@ public class KeyfilesPropertyEditor extends PathPropertyEditor
     @Override
     protected String loadText()
     {
-        String[] kf = getHost().getState().getStringArray(Openable.PARAM_KEYFILES);
+        String[] kf = getHost().getState().getStringArray(_stateKey);
         return kf == null || kf.length == 0 ? "" : TextUtils.join("\n", kf);
     }
 
     @Override
     protected void saveText(String text)
     {
-        getHost().getState().putStringArray(Openable.PARAM_KEYFILES, split(text));
+        getHost().getState().putStringArray(_stateKey, split(text));
     }
 
     /**

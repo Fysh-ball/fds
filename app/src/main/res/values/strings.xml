@@ -54,6 +54,13 @@
 	<string name="err_temp_file_is_too_big">File is too large. You can copy it manually or increase maximum temporary file size in the program settings.</string>
 	<string name="err_external_storage_is_not_available">External storage is not available</string>
 	<string name="err_container_size_is_too_small">Specified container size is too small</string>
+	<string name="hidden_volume_size">Hidden volume size</string>
+	<string name="hidden_volume_size_desc">Megabytes, or 0 for no hidden volume. A hidden volume lives inside this container\'s free space and opens with a different passphrase, so handing over the outer passphrase reveals only the outer volume. The outer filesystem cannot see it: writing more than the container has room for will destroy it.</string>
+	<string name="hidden_volume_password">Hidden volume passphrase</string>
+	<string name="hidden_volume_keyfiles">Hidden volume keyfiles</string>
+	<string name="hidden_volume_keyfiles_descr">Keyfiles for the hidden volume. Separate from the outer volume\'s, for the same reason the passphrase is.</string>
+	<string name="err_hidden_volume_needs_password">The hidden volume needs a passphrase or keyfiles of its own. Sharing the outer volume\'s would let the outer passphrase open it.</string>
+	<string name="err_hidden_volume_is_too_big">The hidden volume does not fit inside a container this size. Leave room for the container headers and for whatever the outer volume is meant to hold.</string>
 	<string name="err_failed_processing_settings_file">Failed processing the settings file</string>
 	<string name="err_failed_creating_container">Failed creating container</string>
 	<string name="about_message" translatable="false"><xliff:g id="copyright">\u00A9</xliff:g> 2012\u20132017 sovworks, <xliff:g id="copyright">\u00A9</xliff:g> 2026 Fysh. GPL-3.0</string>
