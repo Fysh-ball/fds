@@ -351,7 +351,55 @@ typed is the only way to tell them apart.
 Known gap: a location with a saved password skips the unlock dialog, so there is
 currently no way to enter a protection passphrase for one.
 
-Creating hidden volumes is still not implemented: use desktop VeraCrypt for that.
+### Creating a hidden volume
+
+Implemented. The create-container wizard has a hidden volume size in megabytes
+(0 for none), a passphrase and a keyfile list, all three shown only for formats
+that answer `hasHiddenContainerSupport()`.
+
+Zero by default, deliberately. A hidden volume is not a stronger container, it is
+a different bargain: the outer volume's filesystem does not know the hidden one is
+there, so writing enough to the outer volume destroys it. That is the same trade
+described under hidden volume protection above, and nobody should be given it
+without asking.
+
+The credentials have to be the hidden volume's own. A hidden volume sharing the
+outer volume's passphrase would open whenever the outer one does, which is the
+single thing the construction exists to prevent: under coercion you hand over the
+outer passphrase, and what it opens has to be all it opens. Creation refuses
+rather than falling back, and refuses before the container file is touched.
+
+Three numbers had to be right, and every one of them is silent when wrong:
+
+- The hidden data area ends `RESERVED_HEADER_SIZE` (4 * 64 KiB) short of the end
+  of the file, not `2 * HEADER_SIZE`. The obvious reading puts it on top of the
+  outer volume's backup header. Measured from a container desktop VeraCrypt built
+  before any code was written to produce one: `HiddenGeometryTest` asserts
+  20709376 where the guess said 20840448.
+- Header field 92 carries the hidden volume's size in the hidden header and zero
+  in the outer one. A non-zero value there is a plaintext admission that a hidden
+  volume exists.
+- The largest hidden volume that fits leaves 384 KiB, not 256 KiB: 128 KiB of
+  front headers plus the reserved region it stops short of. Whole megabytes hid
+  that off-by-two-slots in every test until one asked in bytes.
+
+The outer volume is formatted first and the hidden volume second, which is forced:
+formatting the outer volume writes random data over the whole 128 KiB front header
+region, and the hidden header lives at 64 KiB.
+
+`tools/hidden-create-crosscheck.sh` is the check that matters. `HiddenCreateTest`
+proves FDS reads back what FDS wrote, which a wrong implementation also passes.
+The script creates a container on the device, pulls it, and hands it to
+`cryptsetup`, which shares no code with this app: it finds both volumes at the
+offsets it computes on its own, refuses the outer passphrase against the hidden
+header, and refuses a passphrase nobody set. A container only this code can open
+is a container the user cannot recover.
+
+Not done: the wizard does not cap the hidden size by what the outer filesystem
+has free, and there is no on-device test that drives the wizard UI itself. The
+size and credential rules are enforced twice, in the wizard before the file
+exists and in the layout at format time, and `HiddenVolumeArgsTest` requires the
+two to agree to the sector.
 
 ### Keyfiles
 
@@ -556,28 +604,23 @@ wipe instead of unlinking.
   other eleven carry the app's own actions plus `QUICKBOOT_POWEROFF`, which is an
   OEM broadcast and not protected, and those are the ones that want
   `RECEIVER_NOT_EXPORTED`
-- **M3 unlock the gated features** - hidden volumes done, VeraCrypt passphrase
-  cap raised from TrueCrypt's 64 to VeraCrypt's 128, and the format/cipher/hash
-  of a successful open are now remembered instead of being left buried in a
-  long-press menu. Outer-volume protection is done, core and UI, verified at all
-  four levels: the container, the location, the unlock dialog, and end to end
-  with a destructive control test proving the unprotected write really does
-  destroy the hidden volume. Keyfiles are done: the pool, all four passphrase
-  paths, the picker on both the open and the create side, and the saved-list
-  plumbing. Outstanding: hidden volume creation, which is a from-scratch feature
-  and not a flag: `grep -n hidden` across `ContainerFormatterBase`,
-  `CreateContainerTaskFragmentBase` and `CreateContainerFragmentBase` returns
-  nothing at all, so the create path has no notion of a second volume anywhere in
-  it. The write-side pieces do exist. `ContainerFormatInfo.getHiddenVolumeLayout()`
-  returns a `HiddenVolumeLayout` whose header sits at `HEADER_SIZE` with its backup
-  at `_inputSize - HEADER_SIZE`, and `truecrypt.FormatInfo.formatContainer` already
-  does the write-header-then-format-filesystem sequence for the normal volume. What
-  is missing is the wizard (a second passphrase, a size, and the outer volume's free
-  space as the ceiling) and the sizing arithmetic, plus the safety rule that makes
-  the feature worth anything: the outer volume has to be freshly formatted and
-  unwritten, because creating a hidden volume inside an outer one that already holds
-  files overwrites them with no warning. tools/mkhiddenfixture.sh is the reference
-  procedure, and it is a working oracle for whatever gets built
+- **M3 unlock the gated features** - done. Hidden volumes open and are now
+  created too; VeraCrypt's passphrase cap raised from TrueCrypt's 64 to 128; the
+  format, cipher and hash of a successful open remembered instead of being buried
+  in a long-press menu. Outer-volume protection is done, core and UI, verified at
+  all four levels: the container, the location, the unlock dialog, and end to end
+  with a destructive control proving the unprotected write really does destroy the
+  hidden volume. Keyfiles are done: the pool, all four passphrase paths, the
+  picker on both sides, the saved-list plumbing. Hidden volume creation is done:
+  the wizard collects a size, a passphrase and keyfiles of the hidden volume's
+  own, all gated on `hasHiddenContainerSupport()`, and both refusals happen before
+  the container file is touched. The geometry was measured from real VeraCrypt
+  output before any code was written to produce it, and `cryptsetup` reads back
+  what FDS creates. Outstanding within M3: the wizard does not cap the hidden size
+  by the outer volume's free space, and no test drives the wizard UI itself. The
+  standing warning still applies and is not a bug to fix: creating a hidden volume
+  inside an outer volume that already holds files overwrites them, which is why
+  the size field defaults to 0 and says so
 - **M4 hardening** - `allowBackup=false`, `FLAG_SECURE` on by default, both
   automatic locks, the key-zeroing pass and the wipe fix are done. The zeroing
   pass covered the three paths that leaked key material on the failure branch:
@@ -598,6 +641,7 @@ wipe instead of unlinking.
     tools/mkhiddenfixture.sh
     tools/run-fixture-tests.sh   # optional argument: Class or Class#method
     tools/shared-storage-check.sh # the shared-storage probe on its own
+    tools/hidden-create-crosscheck.sh # creates a hidden volume, then asks cryptsetup
 
 The suite is instrumented rather than JVM unit tests, and that is not a
 preference: every cipher and hash here is a JNI call with no Java fallback, so
@@ -620,6 +664,9 @@ the crypto can only be exercised on a real ABI.
 | `SettingsKeyLockTest` | a protected setting round-trips; dropping the cached settings key costs nothing but a re-derivation and hands back a different buffer; a saved container password still opens after the lock; clearing the master password erases it rather than dropping the reference; and the WRONG lock, erasing the key buffer without dropping the cache, breaks every protected read AND throws out of the saved-password path | the protected preference itself, and the broken state as an executable known-bad |
 | `KeyfileTest` | the VeraCrypt keyfile pool, byte for byte against an independent implementation, for one keyfile and for two; keyfile order does not matter; bytes past 1 MiB are ignored and bytes inside the window are not; the pool mixes into an empty, a short and a long passphrase correctly; and three real keyfile containers open with their keyfiles, refuse the wrong keyfile, and refuse the passphrase alone | an independent Python implementation of `Common/Keyfile.c`, and three desktop VeraCrypt containers |
 | `KeyfileLocationTest` | keyfiles at the location rather than the container: the three real keyfile fixtures open through `Openable.setPassword` plus `ContainerLocation.setKeyfiles`, the same two setters the opener calls; the same containers stay shut with the keyfiles unset; an unreadable keyfile raises an error naming the path instead of falling through to the bare passphrase; the list round-trips through the setter, an empty list clears a previous one, and closing drops it; and changing the passphrase on a copy keeps the keyfile requirement rather than silently dropping it | desktop VeraCrypt 1.26, and the keyfiles-unset control |
+| `HiddenCreateTest` | a container created with a hidden volume opens with both passphrases, each reaching its own filesystem; the geometry matches what real VeraCrypt produces; only the hidden header declares a hidden size; and a hidden volume with no credentials of its own, or one too big for the container, is refused before anything is written | `HiddenGeometryTest`'s measurements, and `cryptsetup` via `tools/hidden-create-crosscheck.sh` |
+| `HiddenVolumeArgsTest` | the string keys between the wizard's Bundle and the formatter, in both directions, plus the two size rules agreeing to the sector | the layout's own `checkGeometry`, and a known-bad constant |
+| `ContainerFormatterParcelTest` | `writeToParcel` and the Parcel constructor agree about every field, and a filesystem name that resolves to nothing is refused rather than defaulted | the round trip itself, which failed on every arm before the class-loader fix |
 | `OpenHintTest` | a hash hint replaces the search with one derivation; a successful open reports the format, cipher and hash it used; those survive the settings round-trip; a hidden open is distinguishable from an outer one | desktop VeraCrypt 1.26, and the container's own progress reporter |
 
 Every arm of `HardeningTest` has been run against a build with that specific
@@ -637,6 +684,14 @@ builds:
 
 The two wipe arms fail against different builds and pass against each other's,
 which is the point: they are two assertions, not one test written twice.
+
+Two more arms have been run against a known-bad state, both of them constants
+that whole-megabyte arithmetic hides:
+
+| Arm | Known-bad | What it said |
+|---|---|---|
+| `theHiddenVolumeLandsWhereVeraCryptPutsIt` | the hidden data area ending `2 * HEADER_SIZE` short of the end, which is what the format description reads like | `expected:<20840448> but was:<20709376>` |
+| `theSizeCheckAgreesWithTheLayoutOnTheExactBoundary` | `CONTAINER_HEADER_OVERHEAD` at 4 header slots instead of 6 | the layout refused the largest size the wizard would offer, with the megabyte loop beside it still green |
 
 `PasswordDialogProtectionTest` has two arms with known-bads, and neither needed
 a build made up for the purpose, because both were written against code that was
