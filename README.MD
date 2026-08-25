@@ -527,8 +527,22 @@ wipe instead of unlinking.
   two-volume container, `tools/run-fixture-tests.sh` pushes them and runs the
   instrumented suite. Fixtures are never created by this app, so the fork is
   never checked against its own writer.
-- **M2 scoped storage** - SAF, DocumentsProvider, targetSdk 35. Raising
-  `targetSdk` past 33 also makes the `RECEIVER_EXPORTED` / `RECEIVER_NOT_EXPORTED`
+- **M2 scoped storage** - SAF, DocumentsProvider, targetSdk 35. Measured first,
+  because the ordering turns on it: on an API 34 emulator this app can still see,
+  open and write a container in `/sdcard/Download` today. `dumpsys package` shows
+  why, and it is not the manifest's `WRITE_EXTERNAL_STORAGE`, which has been a
+  no-op since API 30. It is `PRIVATE_FLAG_REQUEST_LEGACY_EXTERNAL_STORAGE`, which
+  the platform grants only to apps targeting 29 or lower. `targetSdk 28` is the
+  single thing keeping the app usable on modern Android, so raising it is not a
+  compliance chore that can be done first and cleaned up after: the SAF path has
+  to work BEFORE the bump, or the bump takes shared storage away in the same
+  commit. `tools/shared-storage-check.sh` plus `SharedStorageOpenTest` is the
+  regression that will turn red the moment that happens, and it is arranged so it
+  cannot pass by measuring nothing: the app cannot tell "never pushed" from
+  "pushed and invisible to me" (both are `exists() == false`), so the script
+  pushes the fixture as the adb shell user, a different principal, and refuses to
+  run the test at all unless the byte count on the device matches the byte count
+  on disk. Raising `targetSdk` past 33 also makes the `RECEIVER_EXPORTED` / `RECEIVER_NOT_EXPORTED`
   flag mandatory on every runtime `registerReceiver`, and an unflagged one throws
   on first start on Android 14 rather than at build time. Counted: nineteen
   `registerReceiver` calls across `LocationsServiceBase`, `LocationsManagerBase`,
@@ -583,6 +597,7 @@ wipe instead of unlinking.
     tools/mkfixtures.sh          # needs desktop veracrypt and passwordless sudo
     tools/mkhiddenfixture.sh
     tools/run-fixture-tests.sh   # optional argument: Class or Class#method
+    tools/shared-storage-check.sh # the shared-storage probe on its own
 
 The suite is instrumented rather than JVM unit tests, and that is not a
 preference: every cipher and hash here is a JNI call with no Java fallback, so

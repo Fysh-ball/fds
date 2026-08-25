@@ -108,6 +108,30 @@ done
 # side as an empty or absent directory, which is why this is a chmod and not a comment.
 "$ADB" shell "chmod -R a+rX $DEST"
 
+# One fixture also goes into SHARED storage, which is a different question from all of the
+# above. Everything else here lives in the app's own external files dir, a path that needs
+# no permission and no legacy-storage opt-in; that keeps these tests free of permission
+# puzzles and it also means they say nothing about the path a real user takes, which is a
+# container sitting in Download. SharedStorageOpenTest covers that, and it runs in the
+# default set, so the push has to happen here too or that class fails with a message
+# ("invisible, not absent") that would be a lie.
+#
+# The push is done from HERE, as the adb shell user, precisely because the app cannot tell
+# "never pushed" from "pushed and invisible to me": both are File.exists() == false. A
+# different principal establishes existence from outside, so exists() == false inside the
+# app can only mean invisible.
+SHARED_SUBDIR="fds-shared-storage-probe"   # kept in step with SharedStorageOpenTest.SUBDIR
+SHARED_FIXTURE="AES_SHA_512_.hc"           # kept in step with SharedStorageOpenTest.FIXTURE
+SHARED_DEST="/sdcard/Download/$SHARED_SUBDIR"
+"$ADB" shell mkdir -p "$SHARED_DEST"
+"$ADB" push -q "$FIX/$SHARED_FIXTURE" "$SHARED_DEST/$SHARED_FIXTURE" >/dev/null
+"$ADB" shell "chmod a+r $SHARED_DEST/$SHARED_FIXTURE"
+# By size, not by a zero-exit ls: a push that transferred nothing still creates the name.
+sharedwant=$(stat -c %s "$FIX/$SHARED_FIXTURE")
+sharedgot=$("$ADB" shell "stat -c %s '$SHARED_DEST/$SHARED_FIXTURE' 2>/dev/null || echo 0" | tr -d '\r')
+echo "shared-storage fixture: host=$sharedwant device=$sharedgot"
+[ "$sharedwant" = "$sharedgot" ] || { echo "FAIL: the shared-storage push did not land intact, so SharedStorageOpenTest would report invisible when the real cause is a failed transfer." >&2; exit 1; }
+
 # Enumerate, never head/tail: the question here is "did everything arrive", and truncated
 # output would read as absence.
 want=$(find "$FIX" -maxdepth 1 -name '*.hc' | wc -l)
