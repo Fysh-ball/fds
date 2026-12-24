@@ -13,26 +13,28 @@ import java.util.List;
  * TrueCrypt and VeraCrypt keyfiles.
  *
  * A keyfile is not a second passphrase and it is not hashed with the password. The format
- * folds every keyfile into a 64 byte pool and then ADDS that pool into the first 64 bytes of
- * the passphrase, byte by byte with wraparound, before anything reaches the KDF. Everything
- * downstream, the header derivation included, sees an ordinary password of at least 64 bytes
+ * folds every keyfile into a pool and then ADDS that pool into the start of the passphrase,
+ * byte by byte with wraparound, before anything reaches the KDF. The pool is 64 bytes, or 128
+ * for a passphrase over 64 bytes, which only VeraCrypt allows. Everything downstream, the
+ * header derivation included, sees an ordinary password of at least 64 bytes
  * and needs no knowledge that a keyfile was ever involved. That is why this class hooks in
  * at the point the password is set and nothing in StdLayout changes.
  *
  * The algorithm is fixed by the on-disk format and is not a design choice here. It is
  * VeraCrypt's Common/Keyfile.c, reproduced exactly:
  *
- *   pool = 64 zero bytes
+ *   n = length > 64 ? 128 : 64
+ *   pool = n zero bytes
  *   for each keyfile, independently:
  *       crc = 0xffffffff
  *       for each of the first 1048576 bytes b:
  *           crc = table[(crc ^ b) & 0xff] ^ (crc >>> 8)
  *           pool[w++] += crc >>> 24; pool[w++] += crc >>> 16
  *           pool[w++] += crc >>>  8; pool[w++] += crc
- *           if w >= 64 then w = 0
- *   for i in 0..63:
+ *           if w >= n then w = 0
+ *   for i in 0..n-1:
  *       password[i] = i < length ? password[i] + pool[i] : pool[i]
- *   length = max(length, 64)
+ *   length = max(length, n)
  *
  * Three details are easy to get wrong and each one produces a container that this app and
  * desktop VeraCrypt disagree about, which is the worst possible failure: it looks like a
@@ -53,6 +55,7 @@ import java.util.List;
 public final class Keyfiles
 {
     public static final int POOL_SIZE = 64;
+    public static final int LONG_PASSWORD_POOL_SIZE = 128;
 
     /**
      * Only the first mebibyte of each keyfile counts. This is the format's rule, not a
@@ -70,14 +73,15 @@ public final class Keyfiles
      * @param keyfiles streams to fold in, read in order and never closed here: the caller
      *                 owns them, because the caller is the only one that knows whether a
      *                 stream is a file it opened or a document it was handed
-     * @return a new array of max(password.length, 64) bytes, or the password unchanged when
+     * @return a new array of max(password.length, pool size) bytes, or the password unchanged when
      *         there are no keyfiles at all
      */
     public static byte[] apply(byte[] password, List<InputStream> keyfiles) throws IOException
     {
         if(keyfiles == null || keyfiles.isEmpty())
             return password;
-        byte[] pool = new byte[POOL_SIZE];
+        byte[] pool = new byte[password != null && password.length > POOL_SIZE
+                ? LONG_PASSWORD_POOL_SIZE : POOL_SIZE];
         try
         {
             for(InputStream is: keyfiles)
@@ -96,12 +100,9 @@ public final class Keyfiles
      * The same thing given PATHS rather than open streams, which is what every caller in the
      * app actually holds.
      *
-     * There are four of those callers: the open path (ContainerBasedLocation.getFinalPassword),
-     * the create path (ContainerFormatterBase.setVolumeLayoutPassword), the change-passphrase
-     * path (ChangeContainerPasswordTaskBase.setContainerPassword) and hidden-volume protection
-     * (ContainerBasedLocation.getProtectionPasswordBytes). Four copies of a rule this exacting
-     * is four chances for one of them to drift, and the drift would not show up as a crash.
-     * It would show up as a container that stops opening.
+     * The app calls it from one place, EdsContainerBase.headerPassword, which open, create,
+     * change passphrase and hidden volume protection all go through. The password must
+     * already be cut to the format's limit, because its length decides the pool size.
      *
      * An unreadable keyfile throws, naming the path, and never falls back to the bare
      * passphrase. A missing keyfile and a wrong keyfile are indistinguishable to the KDF, so
@@ -177,12 +178,16 @@ public final class Keyfiles
                 pool[w] = (byte) (pool[w] + (crc >>> 16)); w++;
                 pool[w] = (byte) (pool[w] + (crc >>> 8));  w++;
                 pool[w] = (byte) (pool[w] + crc);          w++;
-                if(w >= POOL_SIZE)
+                if(w >= pool.length)
                     w = 0;
             }
             total += n;
         }
         Arrays.fill(buf, (byte) 0);
+        // VeraCrypt refuses these too. An empty file adds nothing to the pool, so accepting it
+        // would create a container that opens without the keyfile the user picked.
+        if(total == 0)
+            throw new IOException("a keyfile is empty");
     }
 
     /**
@@ -192,10 +197,10 @@ public final class Keyfiles
     public static byte[] mixIntoPassword(byte[] password, byte[] pool)
     {
         int len = password == null ? 0 : password.length;
-        byte[] res = new byte[Math.max(len, POOL_SIZE)];
+        byte[] res = new byte[Math.max(len, pool.length)];
         if(len > 0)
             System.arraycopy(password, 0, res, 0, len);
-        for(int i = 0; i < POOL_SIZE; i++)
+        for(int i = 0; i < pool.length; i++)
             res[i] = i < len ? (byte) (res[i] + pool[i]) : pool[i];
         return res;
     }

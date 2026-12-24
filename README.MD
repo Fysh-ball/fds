@@ -424,9 +424,9 @@ bundle when the user edits a field sits between this class and
 
 ### Keyfiles
 
-Implemented. VeraCrypt and TrueCrypt fold a 64 byte pool derived from one or
-more files into the passphrase before the KDF runs, and FDS now does the same
-on both paths.
+Implemented. VeraCrypt and TrueCrypt fold a pool derived from one or more files
+into the passphrase before the KDF runs, and FDS now does the same on both paths.
+The pool is 64 bytes, or 128 for a VeraCrypt passphrase over 64 bytes.
 
 Opening: the unlock dialog carries a Keyfiles button next to the passphrase
 field, gated on `ContainerFormatInfo.hasKeyfilesSupport()` exactly the way the
@@ -467,9 +467,13 @@ location and no UI for a second, so a hidden volume made with a different set
 still cannot be protected here.
 
 All four paths (open, create, change passphrase, hidden volume protection) go
-through one function, `Keyfiles.applyPaths`. Four copies of a rule this exacting
+through one function, `EdsContainerBase.headerPassword`, which cuts the passphrase
+to the format's limit and then folds in the keyfiles. Four copies of a rule this exacting
 is four chances for one to drift, and the drift would not surface as a crash. It
 would surface as a container that stops opening.
+
+An empty keyfile is refused, as in VeraCrypt: it would add nothing to the
+passphrase, so the container would open without it.
 
 An unreadable keyfile is a hard error that names the path, never a silent
 fall-through to the bare passphrase. The fall-through is the tempting
@@ -484,6 +488,20 @@ resolvable together with that container's own location and passphrase. And a
 keyfile path cannot contain a line break, because the list is stored joined with
 newlines; such a path is refused out loud at pick time rather than silently
 mangled.
+
+### Passphrases over 64 bytes
+
+VeraCrypt allows 128 bytes and TrueCrypt 64. FDS cuts to the format's own limit
+when it opens, creates or changes the passphrase of a container. Before, every
+open cut at 64 bytes, so a VeraCrypt container with a longer passphrase did not
+open, not even one FDS had created itself.
+
+EDS Lite cut at 64 bytes on both sides, so a VeraCrypt container it made with a
+long passphrase holds only the first 64 bytes. When a passphrase over 64 bytes
+opens nothing, FDS tries once more with the first 64 bytes, and those containers
+still open. The cost is that a wrong passphrase over 64 bytes takes twice as long
+to refuse. Desktop VeraCrypt opens such a container with the first 64 bytes typed
+in; changing the passphrase in FDS writes the full one.
 
 ### Branding and the About dialog
 
@@ -848,6 +866,7 @@ the crypto can only be exercised on a real ABI.
 | `SettingsKeyLockTest` | a protected setting round-trips; dropping the cached settings key costs nothing but a re-derivation and hands back a different buffer; a saved container password still opens after the lock; clearing the master password erases it rather than dropping the reference; and the WRONG lock, erasing the key buffer without dropping the cache, breaks every protected read AND throws out of the saved-password path | the protected preference itself, and the broken state as an executable known-bad |
 | `KeyfileTest` | the VeraCrypt keyfile pool, byte for byte against an independent implementation, for one keyfile and for two; keyfile order does not matter; bytes past 1 MiB are ignored and bytes inside the window are not; the pool mixes into an empty, a short and a long passphrase correctly; and three real keyfile containers open with their keyfiles, refuse the wrong keyfile, and refuse the passphrase alone | an independent Python implementation of `Common/Keyfile.c`, and three desktop VeraCrypt containers |
 | `KeyfileLocationTest` | keyfiles at the location rather than the container: the three real keyfile fixtures open through `Openable.setPassword` plus `ContainerLocation.setKeyfiles`, the same two setters the opener calls; the same containers stay shut with the keyfiles unset; an unreadable keyfile raises an error naming the path instead of falling through to the bare passphrase; the list round-trips through the setter, an empty list clears a previous one, and closing drops it; and changing the passphrase on a copy keeps the keyfile requirement rather than silently dropping it | desktop VeraCrypt 1.26, and the keyfiles-unset control |
+| `PassphraseLengthTest` | a 100 byte passphrase opens a container made by desktop VeraCrypt, and one that differs after byte 64 does not; a container cut at 64 bytes by EDS Lite still opens; a TrueCrypt container opens after a change to a long passphrase; an empty keyfile is refused | desktop VeraCrypt 1.26 for the first two, the app itself for the rest |
 | `HiddenCreateTest` | a container created with a hidden volume opens with both passphrases, each reaching its own filesystem; the geometry matches what real VeraCrypt produces; only the hidden header declares a hidden size; and a hidden volume with no credentials of its own, or one too big for the container, is refused before anything is written | `HiddenGeometryTest`'s measurements, and `cryptsetup` via `tools/hidden-create-crosscheck.sh` |
 | `HiddenVolumeArgsTest` | the string keys between the wizard's Bundle and the formatter, in both directions, plus the two size rules agreeing to the sector | the layout's own `checkGeometry`, and a known-bad constant |
 | `ContainerFormatterParcelTest` | `writeToParcel` and the Parcel constructor agree about every field, and a filesystem name that resolves to nothing is refused rather than defaulted | the round trip itself, which failed on every arm before the class-loader fix |
@@ -986,7 +1005,7 @@ a passphrase that was right the whole time.
    computes the same polynomial and finalises, so it is the obvious class to
    reach for and it is wrong.
 2. **The CRC restarts per keyfile, the pool does not.** Each keyfile begins at
-   `0xffffffff` again, but the 64 byte pool accumulates across all of them, and
+   `0xffffffff` again, but the pool accumulates across all of them, and
    the write position resets to 0 per keyfile.
 3. **The additions are mod 256.** `pool[w] += crc >>> 24` on a byte, with the
    overflow discarded, not widened.

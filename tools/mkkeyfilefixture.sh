@@ -16,12 +16,16 @@
 #   keyfile_single.hc            passphrase + kf1
 #   keyfile_double.hc            passphrase + kf1 + kf2
 #   keyfile_only.hc              EMPTY passphrase + kf1, if veracrypt accepts one
+#   keyfile_long.hc              100 byte passphrase + kf1, which uses the 128 byte pool
+#   long_passphrase.hc           100 byte passphrase, no keyfiles, not in the manifest
 #   keyfile-manifest.tsv         name  password  keyfiles
 
 set -euo pipefail
 
 FIX="${FIX:-/home/user/work/fds-fixtures}"
 PW='fds-test-passphrase-do-not-reuse'
+# Kept in step with PassphraseLengthTest.LONG.
+LONG_PW="$(printf 'fds-long-passphrase-%.0s' 1 2 3 4 5)"
 MNT="$(mktemp -d)"
 MOUNTED=""
 
@@ -115,6 +119,7 @@ make_one() {
 
 make_one keyfile_single "$PW" "$KF1"
 make_one keyfile_double "$PW" "$KF1,$KF2"
+make_one keyfile_long "$LONG_PW" "$KF1"
 
 # An empty passphrase with a keyfile is legal in the format: the keyfile IS the credential
 # and the derived password is exactly the 64 byte pool. Not every veracrypt build accepts
@@ -127,6 +132,17 @@ else
     echo "      keyfile_only.hc not created and the test must skip that arm explicitly"
     rm -f "$FIX/keyfile_only.hc"
 fi
+
+long="$FIX/long_passphrase.hc"
+rm -f "$long"
+vc --create "$long" --size 2M --volume-type=normal --filesystem=none \
+   --encryption=AES --hash=SHA-512 --password="$LONG_PW" --pim=0 --keyfiles=
+sudo -n veracrypt --text --non-interactive --mount "$long" --filesystem=none \
+    --hash=sha512 --password="$LONG_PW" --pim=0 --keyfiles= --protect-hidden=no
+MOUNTED="$long"
+sudo -n veracrypt --text --non-interactive --dismount "$long" >/dev/null
+MOUNTED=""
+echo "long_passphrase: ok, opens in veracrypt"
 
 echo
 echo "manifest:"

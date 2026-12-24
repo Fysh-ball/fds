@@ -45,7 +45,7 @@ import java.util.Map;
  * KeyfileTest proves the pool algorithm matches desktop VeraCrypt and that EdsContainer opens
  * these fixtures when the mixed passphrase is handed to it directly. That leaves the wiring
  * unmeasured, and the wiring is where this feature fails silently: the dialog collects paths,
- * the opener copies them onto the location, and ContainerBasedLocation.getFinalPassword folds
+ * the opener copies them onto the location, and the location hands them to the container, which folds
  * them in. Drop any one of those and the app does not report a missing keyfile. It reports a
  * wrong passphrase, against a passphrase that was right, and there is no way for the user to
  * tell the two apart.
@@ -124,7 +124,7 @@ public class KeyfileLocationTest
     /**
      * The control, and it is the one that matters.
      *
-     * Without it the arm above would pass just as happily against a getFinalPassword that
+     * Without it the arm above would pass just as happily against a location that
      * ignored the keyfile list entirely, PROVIDED the passphrase alone were enough. It is not
      * enough for these fixtures, and proving that requires actually trying: desktop VeraCrypt
      * refused the same containers with the passphrase alone when tools/mkkeyfilefixture.sh

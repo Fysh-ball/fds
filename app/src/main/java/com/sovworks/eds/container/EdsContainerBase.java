@@ -20,11 +20,13 @@ import com.sovworks.eds.fs.exfat.ExFat;
 import com.sovworks.eds.fs.fat.FatFS;
 import com.sovworks.eds.fs.std.StdFs;
 import com.sovworks.eds.fs.std.StdFsPath;
+import com.sovworks.eds.truecrypt.Keyfiles;
 
 import java.io.Closeable;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -59,6 +61,29 @@ public abstract class EdsContainerBase implements Closeable
 		return pass;
 	}
 
+	/**
+	 * The bytes a header key is derived from. Every path that reads or writes a header uses
+	 * this. The cut comes before the keyfiles, as in VeraCrypt: a TrueCrypt passphrase over 64
+	 * bytes would otherwise get the pool meant for long VeraCrypt passphrases.
+	 *
+	 * @return a new array the caller owns, or null for a null passphrase without keyfiles
+	 */
+	public static byte[] headerPassword(ContainerFormatInfo format, byte[] pass, String[] keyfiles) throws IOException
+	{
+		byte[] cut = cutPassword(pass, format.getMaxPasswordLength());
+		byte[] mixed = null;
+		try
+		{
+			mixed = Keyfiles.applyPaths(cut, keyfiles);
+			return mixed;
+		}
+		finally
+		{
+			if(cut != null && mixed != cut)
+				Arrays.fill(cut, (byte) 0);
+		}
+	}
+
 	public static FileSystem loadFileSystem(RandomAccessIO io, boolean isReadOnly) throws IOException, UserException
 	{
 		if(ExFat.isExFATImage(io))
@@ -85,6 +110,7 @@ public abstract class EdsContainerBase implements Closeable
 	}
 	
 	public static final short COMPATIBLE_TC_VERSION = 0x700;
+	private static final int LEGACY_MAX_PASSWORD_LENGTH = 64;
 	
 	public synchronized void open(byte[] password) throws IOException, ApplicationException
 	{
@@ -94,7 +120,7 @@ public abstract class EdsContainerBase implements Closeable
 		RandomAccessIO t = openFile();
 		try
 		{
-			if(!tryOpenAnyLayout(t, password))
+			if(!tryOpenAnyLayout(t, password) && !tryOpenWithLegacyCut(t, password))
 				throw new WrongFileFormatException();
 			// Deliberately inside the try, while t is still open. Reading the hidden header
 			// needs the raw container file, and the finally below closes it; doing this after
@@ -113,6 +139,33 @@ public abstract class EdsContainerBase implements Closeable
 			return tryLayout(t, password, false) || tryLayout(t, password, true);
 		return tryLayout(_containerFormat, t, password, false)
 				|| tryLayout(_containerFormat, t, password, true);
+	}
+
+	/**
+	 * EDS Lite cut VeraCrypt passphrases to 64 bytes when it created a container and again when
+	 * it opened one, so its users type a long passphrase for a header that only holds the first
+	 * 64 bytes.
+	 */
+	private boolean tryOpenWithLegacyCut(RandomAccessIO t, byte[] password) throws IOException, ApplicationException
+	{
+		if(password == null || password.length <= LEGACY_MAX_PASSWORD_LENGTH
+				|| (_containerFormat != null && _containerFormat.getMaxPasswordLength() <= LEGACY_MAX_PASSWORD_LENGTH))
+			return false;
+		byte[] cut = cutPassword(password, LEGACY_MAX_PASSWORD_LENGTH);
+		try
+		{
+			return tryOpenAnyLayout(t, cut);
+		}
+		finally
+		{
+			Arrays.fill(cut, (byte) 0);
+		}
+	}
+
+	/** Keyfile paths for the next open(), applied to the protection passphrase as well. */
+	public void setKeyfiles(String[] paths)
+	{
+		_keyfiles = paths;
 	}
 
 	/**
@@ -219,7 +272,7 @@ public abstract class EdsContainerBase implements Closeable
 		try
 		{
 			vl.setOpeningProgressReporter(_progressReporter);
-			vl.setPassword(cutPassword(password, _containerFormat.getMaxPasswordLength()));
+			vl.setPassword(headerPassword(_containerFormat, password, _keyfiles));
 			if(_containerFormat.hasCustomKDFIterationsSupport() && _numKDFIterations > 0)
 				vl.setNumKDFIterations(_numKDFIterations);
 			if(vl.readHeader(containerFile))
@@ -409,6 +462,7 @@ public abstract class EdsContainerBase implements Closeable
 	protected MessageDigest _messageDigest;
 	private boolean _isHiddenVolumeOpened;
 	private byte[] _hiddenProtectionPassword;
+	private String[] _keyfiles;
 	private long _protectedStart = -1;
 	private long _protectedEnd = -1;
 
@@ -470,7 +524,7 @@ public abstract class EdsContainerBase implements Closeable
 		boolean adopted = false;
 		try
 		{
-			vl.setPassword(cutPassword(password, cf.getMaxPasswordLength()));
+			vl.setPassword(headerPassword(cf, password, _keyfiles));
 			if(cf.hasCustomKDFIterationsSupport() && _numKDFIterations > 0)
 				vl.setNumKDFIterations(_numKDFIterations);
 			if(vl.readHeader(containerFile))

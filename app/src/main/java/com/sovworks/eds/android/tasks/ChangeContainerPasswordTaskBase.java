@@ -3,6 +3,7 @@ package com.sovworks.eds.android.tasks;
 import android.os.Bundle;
 
 import com.sovworks.eds.android.helpers.Util;
+import com.sovworks.eds.container.EdsContainerBase;
 import com.sovworks.eds.container.VolumeLayout;
 import com.sovworks.eds.crypto.SecureBuffer;
 import com.sovworks.eds.exceptions.ApplicationException;
@@ -11,7 +12,6 @@ import com.sovworks.eds.fs.RandomAccessIO;
 import com.sovworks.eds.locations.ContainerLocation;
 import com.sovworks.eds.locations.LocationsManager;
 import com.sovworks.eds.locations.Openable;
-import com.sovworks.eds.truecrypt.Keyfiles;
 
 import java.io.IOException;
 
@@ -57,14 +57,17 @@ public abstract class ChangeContainerPasswordTaskBase extends ChangeEDSLocationP
         Bundle args  = getArguments();
         SecureBuffer sb = Util.getPassword(args, LocationsManager.getLocationsManager(_context));
         byte[] pass = sb.getDataArray();
-        byte[] mixed = Keyfiles.applyPaths(pass, container.getKeyfiles());
-        // VolumeLayoutBase.setPassword RETAINS the array it is given rather than copying it,
-        // and zeroes the previous one. So the array handed over must not be erased here: only
-        // the intermediate is, and only when the keyfiles actually produced a new one.
-        vl.setPassword(mixed);
-        if(mixed != pass)
+        try
+        {
+            // setPassword retains the array it is given, so only the raw passphrase is erased.
+            vl.setPassword(EdsContainerBase.headerPassword(
+                    container.getEdsContainer().getContainerFormat(), pass, container.getKeyfiles()));
+        }
+        finally
+        {
             SecureBuffer.eraseData(pass);
-        sb.close();
+            sb.close();
+        }
         if(args.containsKey(Openable.PARAM_KDF_ITERATIONS))
             vl.setNumKDFIterations(args.getInt(Openable.PARAM_KDF_ITERATIONS));
     }

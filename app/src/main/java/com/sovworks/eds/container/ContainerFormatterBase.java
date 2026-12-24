@@ -23,7 +23,6 @@ import com.sovworks.eds.locations.ContainerLocation;
 import com.sovworks.eds.locations.EDSLocation;
 import com.sovworks.eds.locations.Location;
 import com.sovworks.eds.settings.Settings;
-import com.sovworks.eds.truecrypt.Keyfiles;
 import com.sovworks.eds.truecrypt.StdLayout;
 
 
@@ -332,11 +331,8 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 	}
 	
 	/**
-	 * The create-path counterpart of ContainerBasedLocation.getFinalPassword(). Keyfiles are
-	 * folded in here, before the truncation, because that is the order VeraCrypt uses: the
-	 * pool is mixed into the passphrase and the RESULT is what the length limit applies to.
-	 * Reversing the two would produce a container that opens on the desktop and not here, or
-	 * the reverse, and the symptom of either is an apparently wrong passphrase.
+	 * The create path. EdsContainerBase.headerPassword cuts and folds in the keyfiles exactly
+	 * as the open path does.
 	 *
 	 * The same rule as on the open path: an unreadable keyfile is an error, never a silent
 	 * fall-through. Creating a container with keyfiles the user believes were applied and
@@ -352,15 +348,7 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 			pass = new byte[0];
 		try
 		{
-			byte[] mixed = Keyfiles.applyPaths(pass, _keyfiles);
-			if(mixed != pass)
-			{
-				SecureBuffer.eraseData(pass);
-				pass = mixed;
-			}
-			layout.setPassword(EdsContainerBase.cutPassword(
-					pass, _containerFormat.getMaxPasswordLength()
-			));
+			layout.setPassword(EdsContainerBase.headerPassword(_containerFormat, pass, _keyfiles));
 		}
 		finally
 		{
@@ -544,15 +532,7 @@ public abstract class ContainerFormatterBase extends EDSLocationFormatter
 			pass = new byte[0];
 		try
 		{
-			byte[] mixed = Keyfiles.applyPaths(pass, _hiddenKeyfiles);
-			if(mixed != pass)
-			{
-				SecureBuffer.eraseData(pass);
-				pass = mixed;
-			}
-			layout.setPassword(EdsContainerBase.cutPassword(
-					pass, _containerFormat.getMaxPasswordLength()
-			));
+			layout.setPassword(EdsContainerBase.headerPassword(_containerFormat, pass, _hiddenKeyfiles));
 		}
 		finally
 		{

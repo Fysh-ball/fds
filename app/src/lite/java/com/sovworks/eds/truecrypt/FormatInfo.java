@@ -43,7 +43,7 @@ public class FormatInfo implements ContainerFormatInfo
 	public boolean hasKeyfilesSupport()
 	{
 		// Unpaywalled. truecrypt.Keyfiles now implements the format's own pool algorithm and
-		// ContainerBasedLocation folds it into the passphrase in getFinalPassword(), so this
+		// EdsContainerBase.headerPassword folds it into the passphrase, so this
 		// no longer advertises a field nothing reads. Inherited by veracrypt.FormatInfo,
 		// which is correct: both formats use the identical pool.
 		//

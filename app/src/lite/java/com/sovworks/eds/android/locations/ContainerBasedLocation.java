@@ -28,7 +28,6 @@ import com.sovworks.eds.settings.SettingsCommon;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import com.sovworks.eds.truecrypt.Keyfiles;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -343,6 +342,7 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 		if(numKDFIterations > 0)
 			cnt.setNumKDFIterations(numKDFIterations);
 
+		cnt.setKeyfiles(getKeyfiles());
 		byte[] pass = getFinalPassword();
 		byte[] protPass = getProtectionPasswordBytes();
 		if(protPass != null)
@@ -379,8 +379,8 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 	 * simply left the field blank would be told their container is broken.
 	 */
 	/**
-	 * The protection passphrase gets the same keyfile fold the mount passphrase gets, for the
-	 * same reason: a hidden volume made with keyfiles has a header that the bare passphrase
+	 * The container folds the keyfiles into the protection passphrase as well as the mount
+	 * passphrase: a hidden volume made with keyfiles has a header that the bare passphrase
 	 * cannot decrypt, so without this, protecting one is simply impossible.
 	 *
 	 * It fails loudly rather than quietly when that happens, which is why this was a
@@ -407,12 +407,7 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 		String[] kf = getKeyfiles();
 		if(b.length == 0 && (kf == null || kf.length == 0))
 			return null;
-		byte[] mixed = Keyfiles.applyPaths(b, kf);
-		// The caller zeroes what it gets back. The unmixed copy is a separate array from here
-		// on and nothing else will ever touch it, so it is erased here.
-		if(mixed != b)
-			Arrays.fill(b, (byte) 0);
-		return mixed;
+		return b;
 	}
 
 	/**
@@ -595,32 +590,6 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 		return EdsContainer.getSupportedFormats();
 	}
 
-	/**
-	 * Fold the keyfiles into the passphrase, which is the whole of what a keyfile does.
-	 *
-	 * This is the single insertion point for the open path. getFinalPassword() exists in
-	 * OMLocationBase as a pass-through hook for exactly this kind of override and is called
-	 * from one place, attemptOpen(), immediately before EdsContainer.open(). Doing it here
-	 * rather than inside the container keeps the container ignorant of the filesystem: it is
-	 * handed bytes, as it was before.
-	 *
-	 * Failing to read a keyfile is a hard error, never a silent fall-through to the bare
-	 * passphrase. A missing keyfile and a wrong keyfile are the same thing to the KDF, so a
-	 * fall-through would present as "wrong password" against a container whose passphrase
-	 * was right, and the user would retype it forever. The IOException carries the path.
-	 */
-	@Override
-	protected byte[] getFinalPassword() throws IOException
-	{
-		byte[] pass = super.getFinalPassword();
-		byte[] mixed = Keyfiles.applyPaths(pass, getKeyfiles());
-		// The caller zeroes what it gets back. The pre-keyfile passphrase is a separate array
-		// from here on and nothing else will ever touch it, so it is erased here.
-		if(mixed != pass && pass != null)
-			Arrays.fill(pass, (byte) 0);
-		return mixed;
-	}
-
 	protected static class SharedData extends EDSLocationBase.SharedData
 	{
 		public SharedData(String id, EDSLocationBase.InternalSettings settings, Location location, Context context)
@@ -643,8 +612,6 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 		 */
 		public String[] keyfiles;
 	}
-
-	public static final int MAX_PASSWORD_LENGTH = 64;
 
 	@Override
 	protected SharedData getSharedData()
@@ -675,20 +642,6 @@ public class ContainerBasedLocation extends EDSLocationBase implements Container
 	{
 		String name = getExternalSettings().getContainerFormatName();
 		return ExternalSettings.isEmpty(name) ? null : EdsContainer.findFormatByName(name);
-	}
-
-	@Override
-	protected byte[] getSelectedPassword()
-	{
-		byte[] pass = super.getSelectedPassword();
-		if(pass!=null && pass.length>MAX_PASSWORD_LENGTH)
-		{
-			byte[] tmp = pass;
-			pass = new byte[MAX_PASSWORD_LENGTH];
-			System.arraycopy(tmp, 0, pass, 0, MAX_PASSWORD_LENGTH);
-			SecureBuffer.eraseData(tmp);
-		}
-		return pass;
 	}
 
     @Override
